@@ -1,0 +1,1566 @@
+"""High-level DualStateApi client and convenience functions."""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import os
+import shutil
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any, BinaryIO, cast
+
+import httpx
+from tqdm import tqdm
+
+from dualstate_hub.auth import delete_token, get_token, save_token
+from dualstate_hub.cache import (
+    blob_path_for_oid,
+    link_or_copy_blob,
+    locked,
+    normalize_oid,
+    read_ref,
+    repo_cache_dir,
+    safe_join,
+    write_ref,
+)
+from dualstate_hub.config import HubConfig, load_config
+from dualstate_hub.errors import (
+    DualStateHubError,
+    EntryNotFoundError,
+    OfflineError,
+    RepositoryNotFoundError,
+    raise_for_status,
+)
+from dualstate_hub.http import HttpClient, _backoff_delay, _is_transient_error
+from dualstate_hub.models import RepoFile, RepoInfo, RepoRefs
+from dualstate_hub.oci import (
+    OciClient,
+    _verify_content_range,
+    oci_repo_name,
+    sha256_file,
+)
+
+_REPO_TYPE_PLURAL = {
+    "model": "models",
+    "dataset": "datasets",
+    "container": "containers",
+}
+
+
+def _plural_type(repo_type: str) -> str:
+    if repo_type in _REPO_TYPE_PLURAL:
+        return _REPO_TYPE_PLURAL[repo_type]
+    if repo_type in _REPO_TYPE_PLURAL.values():
+        return repo_type
+    raise ValueError(f"Unsupported repo_type: {repo_type}")
+
+
+def _split_repo_id(repo_id: str) -> tuple[str | None, str]:
+    cleaned = repo_id.strip("/")
+    if "/" in cleaned:
+        org, name = cleaned.split("/", 1)
+        return org, name
+    return None, cleaned
+
+
+def _matches_patterns(
+    path: str,
+    allow_patterns: list[str] | None = None,
+    ignore_patterns: list[str] | None = None,
+) -> bool:
+    if allow_patterns:
+        if not any(fnmatch.fnmatch(path, pat) for pat in allow_patterns):
+            return False
+    if ignore_patterns:
+        if any(fnmatch.fnmatch(path, pat) for pat in ignore_patterns):
+            return False
+    return True
+
+
+def _run_concurrently(
+    items: list[Any],
+    worker: Callable[[Any], tuple[Any, int]],
+    *,
+    max_workers: int,
+    total_bytes: int | None,
+    desc: str,
+    show_progress: bool | None,
+) -> list[Any]:
+    """Run worker over items, coordinating progress and returning results in order."""
+    disabled = (not show_progress) if show_progress is not None else (not os.isatty(1))
+    show_bar = total_bytes is not None and not disabled
+    lock = threading.Lock()
+    pbar = (
+        tqdm(total=total_bytes, unit="B", unit_scale=True, desc=desc, disable=not show_bar)
+        if show_bar
+        else None
+    )
+
+    results: dict[int, Any] = {}
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        future_to_index = {ex.submit(worker, item): i for i, item in enumerate(items)}
+        for future in as_completed(future_to_index):
+            index = future_to_index[future]
+            value, size = future.result()
+            results[index] = value
+            if pbar is not None:
+                with lock:
+                    pbar.update(size)
+
+    if pbar is not None:
+        pbar.close()
+    return [results[i] for i in range(len(items))]
+
+
+class DualStateApi:
+    """Python client for the DualState Hub registry, account, and OCI planes."""
+
+    def __init__(
+        self,
+        *,
+        token: str | None = None,
+        endpoint: str | None = None,
+        oci_endpoint: str | None = None,
+        hub_endpoint: str | None = None,
+        account_token: str | None = None,
+        home_dir: str | Path | None = None,
+        cache_dir: str | Path | None = None,
+        offline: bool | None = None,
+        transport: httpx.BaseTransport | None = None,
+        warning_handler: Callable[[str], None] | None = None,
+    ) -> None:
+        self.config: HubConfig = load_config(
+            endpoint=endpoint,
+            oci_endpoint=oci_endpoint,
+            hub_endpoint=hub_endpoint,
+            home_dir=home_dir,
+            cache_dir=cache_dir,
+            offline=offline,
+        )
+        self.token: str | None = get_token(token, config=self.config)
+        raw_account_token = account_token or os.environ.get("DS_HUB_ACCOUNT_TOKEN")
+        self.account_token: str | None = raw_account_token.strip() if raw_account_token else None
+        self.http = HttpClient(
+            token=self.token,
+            offline=self.config.offline,
+            transport=transport,
+            warning_handler=warning_handler,
+        )
+        self.oci = OciClient(self.http, self.config.oci_endpoint)
+
+    def close(self) -> None:
+        self.http.close()
+
+    def __enter__(self) -> DualStateApi:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------
+    # Auth
+    # ------------------------------------------------------------------
+    def whoami(self) -> dict[str, Any]:
+        """Return the authenticated user/token identity from /api/whoami-v2."""
+        resp = self.http.request("GET", f"{self.config.endpoint}/api/whoami-v2")
+        return cast(dict[str, Any], resp.json())
+
+    # ------------------------------------------------------------------
+    # Repositories
+    # ------------------------------------------------------------------
+    def create_repo(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        private: bool | None = None,
+        exist_ok: bool = False,
+    ) -> dict[str, Any]:
+        """Create a model, dataset, or container repository."""
+        organization, name = _split_repo_id(repo_id)
+        payload: dict[str, Any] = {
+            "type": repo_type,
+            "name": name,
+            "exists_ok": exist_ok,
+        }
+        if organization is not None:
+            payload["organization"] = organization
+        if private is not None:
+            payload["private"] = private
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/repos/create",
+            json=payload,
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def delete_repo(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Delete a repository."""
+        organization, name = _split_repo_id(repo_id)
+        payload: dict[str, Any] = {"type": repo_type, "name": name}
+        if organization is not None:
+            payload["organization"] = organization
+        resp = self.http.request(
+            "DELETE",
+            f"{self.config.endpoint}/api/repos/delete",
+            json=payload,
+        )
+        return resp.json() if resp.content else {"deleted": True, "repo_id": repo_id}
+
+    def repo_info(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        revision: str | None = None,
+    ) -> RepoInfo:
+        """Fetch repository metadata, optionally at a specific revision."""
+        plural = _plural_type(repo_type)
+        if revision:
+            url = f"{self.config.endpoint}/api/{plural}/{repo_id}/revision/{revision}"
+        else:
+            url = f"{self.config.endpoint}/api/{plural}/{repo_id}"
+        resp = self.http.request("GET", url)
+        return RepoInfo.model_validate(resp.json())
+
+    def repo_metadata(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        revision: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch derived repository metadata, provenance, and security details."""
+        plural = _plural_type(repo_type)
+        params = {"revision": revision} if revision else None
+        resp = self.http.request(
+            "GET",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/metadata",
+            params=params,
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def update_repo_settings(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        private: bool | None = None,
+        allow_anonymous_download: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update repository visibility and anonymous-download settings."""
+        plural = _plural_type(repo_type)
+        payload: dict[str, Any] = {"gated": False, "xetEnabled": False}
+        if private is not None:
+            payload["private"] = private
+        if allow_anonymous_download is not None:
+            payload["allowAnonymousDownload"] = allow_anonymous_download
+        resp = self.http.request(
+            "PUT",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/settings",
+            json=payload,
+        )
+        return resp.json() if resp.content else payload
+
+    def update_repo_card(
+        self,
+        repo_id: str,
+        card_data: dict[str, Any],
+        *,
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Update README frontmatter via PUT /api/{type}/{id}/card."""
+        plural = _plural_type(repo_type)
+        resp = self.http.request(
+            "PUT",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/card",
+            json={"cardData": card_data},
+        )
+        return resp.json() if resp.content else {"cardData": card_data}
+
+    def repo_readme(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        revision: str = "main",
+    ) -> str:
+        """Fetch the plain-text README for a repository revision."""
+        plural = _plural_type(repo_type)
+        resp = self.http.request(
+            "GET",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/readme/{revision}",
+        )
+        return resp.text
+
+    # ------------------------------------------------------------------
+    # Listing and search
+    # ------------------------------------------------------------------
+    def _list_repos_page(
+        self,
+        repo_type: str,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[RepoInfo], int | None]:
+        plural = _plural_type(repo_type)
+        params: list[tuple[str, Any]] = [("offset", offset), ("limit", min(limit, 500))]
+        if search:
+            params.append(("search", search))
+        if author:
+            params.append(("author", author))
+        if sort:
+            params.append(("sort", sort))
+        if direction is not None:
+            params.append(("direction", direction))
+        if filter:
+            filters = [filter] if isinstance(filter, str) else filter
+            for f in filters:
+                params.append(("filter", f))
+
+        resp = self.http.request(
+            "GET",
+            f"{self.config.endpoint}/api/{plural}",
+            params=params,
+        )
+        items = [RepoInfo.model_validate(item) for item in resp.json()]
+        total_raw = resp.headers.get("x-total-count")
+        total = int(total_raw) if total_raw and total_raw.isdigit() else None
+        return items, total
+
+    def _iter_repos(
+        self,
+        repo_type: str,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> Iterator[RepoInfo]:
+        """Yield repositories, following offset/limit up to X-Total-Count."""
+        current_offset = offset
+        page_limit = min(limit, 500)
+        while True:
+            items, total = self._list_repos_page(
+                repo_type,
+                search=search,
+                author=author,
+                filter=filter,
+                sort=sort,
+                direction=direction,
+                offset=current_offset,
+                limit=page_limit,
+            )
+            yield from items
+            current_offset += len(items)
+            if not items:
+                return
+            if total is not None and current_offset >= total:
+                return
+
+    def list_models(
+        self,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+        paginate: bool = False,
+    ) -> list[RepoInfo]:
+        """List model repositories."""
+        if paginate:
+            return list(
+                self._iter_repos(
+                    "model",
+                    search=search,
+                    author=author,
+                    filter=filter,
+                    sort=sort,
+                    direction=direction,
+                    offset=offset,
+                    limit=limit,
+                )
+            )
+        items, _ = self._list_repos_page(
+            "model",
+            search=search,
+            author=author,
+            filter=filter,
+            sort=sort,
+            direction=direction,
+            offset=offset,
+            limit=limit,
+        )
+        return items
+
+    def iter_models(
+        self,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> Iterator[RepoInfo]:
+        """Iterate model repositories across all pages."""
+        return self._iter_repos(
+            "model",
+            search=search,
+            author=author,
+            filter=filter,
+            sort=sort,
+            direction=direction,
+            offset=offset,
+            limit=limit,
+        )
+
+    def list_datasets(
+        self,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+        paginate: bool = False,
+    ) -> list[RepoInfo]:
+        """List dataset repositories."""
+        if paginate:
+            return list(
+                self._iter_repos(
+                    "dataset",
+                    search=search,
+                    author=author,
+                    filter=filter,
+                    sort=sort,
+                    direction=direction,
+                    offset=offset,
+                    limit=limit,
+                )
+            )
+        items, _ = self._list_repos_page(
+            "dataset",
+            search=search,
+            author=author,
+            filter=filter,
+            sort=sort,
+            direction=direction,
+            offset=offset,
+            limit=limit,
+        )
+        return items
+
+    def iter_datasets(
+        self,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> Iterator[RepoInfo]:
+        """Iterate dataset repositories across all pages."""
+        return self._iter_repos(
+            "dataset",
+            search=search,
+            author=author,
+            filter=filter,
+            sort=sort,
+            direction=direction,
+            offset=offset,
+            limit=limit,
+        )
+
+    def list_containers(
+        self,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+        paginate: bool = False,
+    ) -> list[RepoInfo]:
+        """List container repositories."""
+        if paginate:
+            return list(
+                self._iter_repos(
+                    "container",
+                    search=search,
+                    author=author,
+                    filter=filter,
+                    sort=sort,
+                    direction=direction,
+                    offset=offset,
+                    limit=limit,
+                )
+            )
+        items, _ = self._list_repos_page(
+            "container",
+            search=search,
+            author=author,
+            filter=filter,
+            sort=sort,
+            direction=direction,
+            offset=offset,
+            limit=limit,
+        )
+        return items
+
+    def iter_containers(
+        self,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> Iterator[RepoInfo]:
+        """Iterate container repositories across all pages."""
+        return self._iter_repos(
+            "container",
+            search=search,
+            author=author,
+            filter=filter,
+            sort=sort,
+            direction=direction,
+            offset=offset,
+            limit=limit,
+        )
+
+    def list_tags(self, *, repo_type: str = "model") -> list[dict[str, Any]]:
+        """List available tag vocabulary and counts for a repository type."""
+        plural = _plural_type(repo_type)
+        resp = self.http.request("GET", f"{self.config.endpoint}/api/{plural}/tags")
+        data = resp.json()
+        if isinstance(data, dict):
+            return cast(list[dict[str, Any]], data.get("tags", data))
+        return cast(list[dict[str, Any]], data)
+
+    def search(
+        self,
+        query: str = "",
+        *,
+        repo_type: str | None = None,
+        author: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> Any:
+        """Run hybrid lexical and semantic search across repositories."""
+        params: dict[str, Any] = {"q": query, "offset": offset, "limit": limit}
+        if repo_type:
+            params["repo_type"] = repo_type
+        if author:
+            params["author"] = author
+        resp = self.http.request("GET", f"{self.config.endpoint}/api/search", params=params)
+        return resp.json()
+
+    def semantic_search(
+        self,
+        query: str,
+        *,
+        repo_type: str | None = None,
+        threshold: float | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> Any:
+        """Run semantic search across repositories."""
+        params: dict[str, Any] = {"query": query, "offset": offset, "limit": limit}
+        if repo_type:
+            params["repo_type"] = repo_type
+        if threshold is not None:
+            params["threshold"] = threshold
+        resp = self.http.request(
+            "GET", f"{self.config.endpoint}/api/search/semantic", params=params
+        )
+        return resp.json()
+
+    # ------------------------------------------------------------------
+    # Files and revisions
+    # ------------------------------------------------------------------
+    def list_repo_tree(
+        self,
+        repo_id: str,
+        *,
+        path: str | None = None,
+        recursive: bool = False,
+        revision: str = "main",
+        repo_type: str = "model",
+    ) -> list[RepoFile]:
+        """List files and directories in a repository tree."""
+        plural = _plural_type(repo_type)
+        params: dict[str, Any] = {}
+        if path:
+            params["path"] = path
+        if recursive:
+            params["recursive"] = "true"
+        resp = self.http.request(
+            "GET",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/tree/{revision}",
+            params=params or None,
+        )
+        return [RepoFile.model_validate(item) for item in resp.json()]
+
+    def list_repo_files(
+        self,
+        repo_id: str,
+        *,
+        revision: str = "main",
+        repo_type: str = "model",
+    ) -> list[str]:
+        """List all file paths in a repository revision."""
+        entries = self.list_repo_tree(
+            repo_id, recursive=True, revision=revision, repo_type=repo_type
+        )
+        return [e.path for e in entries if e.type == "file"]
+
+    def get_paths_info(
+        self,
+        repo_id: str,
+        paths: list[str],
+        *,
+        revision: str = "main",
+        expand: bool = False,
+        repo_type: str = "model",
+    ) -> list[RepoFile]:
+        """Retrieve file metadata for specific paths in a repository revision."""
+        plural = _plural_type(repo_type)
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/paths-info/{revision}",
+            json={"paths": paths, "expand": expand},
+        )
+        return [RepoFile.model_validate(item) for item in resp.json()]
+
+    def list_repo_refs(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+    ) -> RepoRefs:
+        """List branches, tags, converts, and pull requests for a repository."""
+        plural = _plural_type(repo_type)
+        resp = self.http.request("GET", f"{self.config.endpoint}/api/{plural}/{repo_id}/refs")
+        return RepoRefs.model_validate(resp.json())
+
+    def create_tag(
+        self,
+        repo_id: str,
+        tag: str,
+        *,
+        revision: str = "main",
+        message: str | None = None,
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Create a tag on a repository revision."""
+        plural = _plural_type(repo_type)
+        payload: dict[str, Any] = {"tag": tag}
+        if message is not None:
+            payload["message"] = message
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/tag/{revision}",
+            json=payload,
+        )
+        return resp.json() if resp.content else {"tag": tag, "revision": revision}
+
+    def delete_tag(
+        self,
+        repo_id: str,
+        tag: str,
+        *,
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Delete a tag from a repository."""
+        plural = _plural_type(repo_type)
+        resp = self.http.request(
+            "DELETE",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/tag/{tag}",
+        )
+        return resp.json() if resp.content else {"deleted": True, "tag": tag}
+
+    def create_branch(
+        self,
+        repo_id: str,
+        branch: str,
+        *,
+        starting_point: str = "main",
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Create a branch from starting_point."""
+        plural = _plural_type(repo_type)
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/branch/{branch}",
+            json={"startingPoint": starting_point},
+        )
+        return resp.json() if resp.content else {"branch": branch, "startingPoint": starting_point}
+
+    def delete_branch(
+        self,
+        repo_id: str,
+        branch: str,
+        *,
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Delete a non-default branch from a repository."""
+        plural = _plural_type(repo_type)
+        resp = self.http.request(
+            "DELETE",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/branch/{branch}",
+        )
+        return resp.json() if resp.content else {"deleted": True, "branch": branch}
+
+    # ------------------------------------------------------------------
+    # Upload and download (OCI data plane + resolve)
+    # ------------------------------------------------------------------
+    def _existing_manifest_layers(
+        self, oci_name: str, revision: str, bearer: str | None
+    ) -> list[dict[str, Any]]:
+        try:
+            manifest = self.oci.fetch_manifest(oci_name, revision, bearer)
+            return list(manifest.get("layers", []))
+        except RepositoryNotFoundError:
+            return []
+
+    def upload_file(
+        self,
+        path_or_fileobj: str | Path | bytes | BinaryIO,
+        path_in_repo: str,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        revision: str = "main",
+        commit_message: str | None = None,
+        show_progress: bool | None = None,
+    ) -> dict[str, Any]:
+        """Upload a single file over OCI and materialize a commit on revision."""
+        oci_name = oci_repo_name(repo_id, repo_type)
+        bearer = self.oci.get_bearer_token(oci_name, actions="pull,push")
+        existing_layers = self._existing_manifest_layers(oci_name, revision, bearer)
+
+        clean_repo_path = path_in_repo.strip("/")
+        temp_path: Path | None = None
+        try:
+            if isinstance(path_or_fileobj, (str, Path)):
+                local_path = Path(path_or_fileobj)
+            elif isinstance(path_or_fileobj, bytes):
+                fd, raw_tmp = tempfile.mkstemp(prefix="dshub_upload_")
+                os.close(fd)
+                temp_path = Path(raw_tmp)
+                temp_path.write_bytes(path_or_fileobj)
+                local_path = temp_path
+            else:
+                fd, raw_tmp = tempfile.mkstemp(prefix="dshub_upload_")
+                os.close(fd)
+                temp_path = Path(raw_tmp)
+                with temp_path.open("wb") as out:
+                    shutil.copyfileobj(path_or_fileobj, out)
+                local_path = temp_path
+
+            digest, size = self.oci.upload_blob_file(
+                oci_name,
+                local_path,
+                bearer,
+                show_progress=show_progress,
+                desc=clean_repo_path,
+            )
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+        new_layer = {
+            "mediaType": "application/octet-stream",
+            "digest": digest,
+            "size": size,
+            "annotations": {"org.opencontainers.image.title": clean_repo_path},
+        }
+        layers = [
+            layer
+            for layer in existing_layers
+            if (layer.get("annotations") or {}).get("org.opencontainers.image.title")
+            != clean_repo_path
+        ]
+        layers.append(new_layer)
+
+        return self.oci.push_manifest(
+            oci_name,
+            repo_type,
+            revision,
+            layers,
+            bearer,
+            commit_message=commit_message or f"Upload {clean_repo_path}",
+        )
+
+    def upload_folder(
+        self,
+        folder_path: str | Path,
+        repo_id: str,
+        *,
+        path_in_repo: str | None = None,
+        repo_type: str = "model",
+        revision: str = "main",
+        commit_message: str | None = None,
+        allow_patterns: list[str] | None = None,
+        ignore_patterns: list[str] | None = None,
+        delete_patterns: list[str] | str | None = None,
+        show_progress: bool | None = None,
+        max_workers: int = 4,
+    ) -> dict[str, Any]:
+        """Upload all matching files in a local folder over OCI as one commit."""
+        root = Path(folder_path)
+        if not root.is_dir():
+            raise FileNotFoundError(f"Folder does not exist: {root}")
+
+        prefix = path_in_repo.strip("/") if path_in_repo else ""
+
+        oci_name = oci_repo_name(repo_id, repo_type)
+        bearer = self.oci.get_bearer_token(oci_name, actions="pull,push")
+        existing_layers = self._existing_manifest_layers(oci_name, revision, bearer)
+
+        layer_map: dict[str, dict[str, Any]] = {}
+        for layer in existing_layers:
+            title = (layer.get("annotations") or {}).get("org.opencontainers.image.title")
+            if title:
+                layer_map[title] = layer
+
+        if delete_patterns:
+            patterns = [delete_patterns] if isinstance(delete_patterns, str) else delete_patterns
+            for title in list(layer_map):
+                if prefix:
+                    if not title.startswith(f"{prefix}/"):
+                        continue
+                    rel_title = title[len(prefix) + 1 :]
+                else:
+                    rel_title = title
+                if any(fnmatch.fnmatch(rel_title, pat) for pat in patterns):
+                    del layer_map[title]
+
+        files_to_upload: list[tuple[Path, str]] = []
+        for item in sorted(root.rglob("*")):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(root).as_posix()
+            if rel.startswith(".git/"):
+                continue
+            if not _matches_patterns(rel, allow_patterns, ignore_patterns):
+                continue
+            target_rel = f"{prefix}/{rel}" if prefix else rel
+            files_to_upload.append((item, target_rel))
+
+        def _layer(rel_path: str, digest: str, size: int) -> dict[str, Any]:
+            return {
+                "mediaType": "application/octet-stream",
+                "digest": digest,
+                "size": size,
+                "annotations": {"org.opencontainers.image.title": rel_path},
+            }
+
+        if max_workers > 1 and len(files_to_upload) > 1:
+            total_bytes = sum(p.stat().st_size for p, _ in files_to_upload)
+
+            def _upload_one(item: tuple[Path, str]) -> tuple[tuple[str, dict[str, Any]], int]:
+                local_file, rel_path = item
+                digest, size = self.oci.upload_blob_file(
+                    oci_name,
+                    local_file,
+                    bearer,
+                    show_progress=False,
+                    desc=rel_path,
+                )
+                return (rel_path, _layer(rel_path, digest, size)), size
+
+            results = _run_concurrently(
+                files_to_upload,
+                _upload_one,
+                max_workers=max_workers,
+                total_bytes=total_bytes,
+                desc=root.name,
+                show_progress=show_progress,
+            )
+            for rel_path, layer in results:
+                layer_map[rel_path] = layer
+        else:
+            for local_file, rel_path in files_to_upload:
+                digest, size = self.oci.upload_blob_file(
+                    oci_name,
+                    local_file,
+                    bearer,
+                    show_progress=show_progress,
+                    desc=rel_path,
+                )
+                layer_map[rel_path] = _layer(rel_path, digest, size)
+
+        layers = list(layer_map.values())
+        return self.oci.push_manifest(
+            oci_name,
+            repo_type,
+            revision,
+            layers,
+            bearer,
+            commit_message=commit_message or f"Upload folder {root.name}",
+        )
+
+    def delete_file(
+        self,
+        path_in_repo: str,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        revision: str = "main",
+        commit_message: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete a file by publishing an updated OCI manifest without that layer."""
+        clean_path = path_in_repo.strip("/")
+        oci_name = oci_repo_name(repo_id, repo_type)
+        bearer = self.oci.get_bearer_token(oci_name, actions="pull,push")
+        manifest = self.oci.fetch_manifest(oci_name, revision, bearer)
+        layers = list(manifest.get("layers", []))
+        remaining = [
+            layer
+            for layer in layers
+            if (layer.get("annotations") or {}).get("org.opencontainers.image.title") != clean_path
+        ]
+        if len(remaining) == len(layers):
+            raise EntryNotFoundError(f"Entry '{clean_path}' not found in {repo_id}@{revision}.")
+        return self.oci.push_manifest(
+            oci_name,
+            repo_type,
+            revision,
+            remaining,
+            bearer,
+            commit_message=commit_message or f"Delete {clean_path}",
+        )
+
+    def ds_hub_download(
+        self,
+        repo_id: str,
+        filename: str,
+        *,
+        repo_type: str = "model",
+        revision: str = "main",
+        cache_dir: str | Path | None = None,
+        local_dir: str | Path | None = None,
+        force_download: bool = False,
+        show_progress: bool | None = None,
+        local_files_only: bool = False,
+    ) -> Path:
+        """Download a single file via the resolve endpoint into cache or local_dir."""
+        clean_file = filename.lstrip("/")
+        effective_cache = cache_dir if cache_dir is not None else self.config.cache_dir
+        repo_dir = repo_cache_dir(repo_id, repo_type, cache_dir=effective_cache)
+
+        if self.config.offline or local_files_only:
+            if local_dir is not None:
+                candidate = safe_join(Path(local_dir), clean_file)
+                if candidate.is_file():
+                    return candidate
+            cached_commit = read_ref(repo_dir, revision) or revision
+            cached_file = safe_join(repo_dir / "snapshots" / cached_commit, clean_file)
+            if cached_file.exists():
+                return cached_file
+            raise OfflineError(
+                f"File '{clean_file}' for {repo_id}@{revision} is not in cache while offline."
+            )
+
+        prefix = "" if repo_type == "model" else f"/{_plural_type(repo_type)}"
+        resolve_url = f"{self.config.endpoint}{prefix}/{repo_id}/resolve/{revision}/{clean_file}"
+
+        head_resp = self.http.request(
+            "HEAD",
+            resolve_url,
+            follow_redirects=False,
+            raise_errors=True,
+        )
+        commit_sha = head_resp.headers.get("x-repo-commit") or revision
+        oid = (
+            head_resp.headers.get("x-linked-etag")
+            or head_resp.headers.get("etag")
+            or hashlib.sha256(f"{commit_sha}:{clean_file}".encode()).hexdigest()
+        ).strip('"')
+        size_hdr = head_resp.headers.get("x-linked-size") or head_resp.headers.get("content-length")
+        expected_size = int(size_hdr) if size_hdr and size_hdr.isdigit() else None
+
+        if local_dir is not None:
+            dest_path = safe_join(Path(local_dir), clean_file)
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            if not force_download and dest_path.is_file() and expected_size is not None:
+                if dest_path.stat().st_size == expected_size:
+                    return dest_path
+            self._download_resolve_stream(
+                resolve_url,
+                dest_path,
+                expected_size=expected_size,
+                show_progress=show_progress,
+                force_download=force_download,
+            )
+            return dest_path
+
+        snapshot_file = safe_join(repo_dir / "snapshots" / commit_sha, clean_file)
+        if not force_download and snapshot_file.exists():
+            write_ref(repo_dir, revision, commit_sha)
+            return snapshot_file
+
+        blob_path = blob_path_for_oid(repo_dir, oid)
+        if not force_download and blob_path.is_file():
+            link_or_copy_blob(blob_path, snapshot_file)
+            write_ref(repo_dir, revision, commit_sha)
+            return snapshot_file
+
+        blob_path.parent.mkdir(parents=True, exist_ok=True)
+        digest = self._download_resolve_stream(
+            resolve_url,
+            blob_path,
+            expected_size=expected_size,
+            show_progress=show_progress,
+            force_download=force_download,
+        )
+        hex_oid = normalize_oid(oid).lower()
+        is_sha256_oid = len(hex_oid) == 64 and all(c in "0123456789abcdef" for c in hex_oid)
+        if is_sha256_oid:
+            if digest != f"sha256:{hex_oid}":
+                blob_path.unlink(missing_ok=True)
+                raise DualStateHubError(
+                    f"Resolved oid {hex_oid} does not match content sha256 {digest[7:]}."
+                )
+            final_blob_path = blob_path
+        else:
+            # Re-key non-LFS blobs by sha256 so resolve and OCI snapshot_download share blobs.
+            final_blob_path = blob_path_for_oid(repo_dir, digest)
+            if final_blob_path != blob_path:
+                final_blob_path.parent.mkdir(parents=True, exist_ok=True)
+                with locked(final_blob_path):
+                    if not final_blob_path.exists():
+                        blob_path.replace(final_blob_path)
+                    else:
+                        blob_path.unlink(missing_ok=True)
+
+        link_or_copy_blob(final_blob_path, snapshot_file)
+        write_ref(repo_dir, revision, commit_sha)
+        return snapshot_file
+
+    def _download_resolve_stream(
+        self,
+        resolve_url: str,
+        dest_path: Path,
+        *,
+        expected_size: int | None = None,
+        show_progress: bool | None = None,
+        force_download: bool = False,
+    ) -> str:
+        """Download a resolve endpoint stream, resuming partials, returning sha256:{hex}."""
+        tmp_path = dest_path.with_name(dest_path.name + ".incomplete")
+        with locked(dest_path):
+            if force_download:
+                tmp_path.unlink(missing_ok=True)
+            offset = tmp_path.stat().st_size if tmp_path.exists() else 0
+            range_resets = 0
+            stream_retries = 0
+            while True:
+                headers = {"Range": f"bytes={offset}-"} if offset > 0 else None
+                redirect_url: str | None = None
+                try:
+                    with self.http.stream(
+                        "GET",
+                        resolve_url,
+                        headers=headers,
+                        follow_redirects=False,
+                    ) as resp:
+                        if resp.status_code in (301, 302, 303, 307, 308):
+                            target = resp.headers.get("location")
+                            if not target:
+                                raise DualStateHubError("Resolve redirect missing Location header.")
+                            redirect_url = target
+                        elif resp.status_code == 416:
+                            if (
+                                expected_size is not None
+                                and offset == expected_size
+                                and tmp_path.exists()
+                            ):
+                                break
+                            if range_resets >= 2:
+                                raise DualStateHubError(
+                                    f"Server repeatedly returned HTTP 416 for {dest_path.name}."
+                                )
+                            range_resets += 1
+                            tmp_path.unlink(missing_ok=True)
+                            offset = 0
+                            continue
+                        elif resp.status_code in (200, 206):
+                            self._write_resolve_response(
+                                resp,
+                                tmp_path,
+                                offset,
+                                expected_size=expected_size,
+                                show_progress=show_progress,
+                                desc=dest_path.name,
+                            )
+                            break
+                        else:
+                            resp.read()
+                            raise_for_status(resp)
+                except httpx.TransportError as exc:
+                    if stream_retries >= self.http.max_retries or not _is_transient_error(exc):
+                        raise
+                    stream_retries += 1
+                    offset = tmp_path.stat().st_size if tmp_path.exists() else 0
+                    time.sleep(_backoff_delay(stream_retries, None))
+                    continue
+
+                if redirect_url is not None:
+                    self._stream_resolve_to_file(
+                        redirect_url,
+                        dest_path,
+                        tmp_path,
+                        offset,
+                        expected_size=expected_size,
+                        show_progress=show_progress,
+                    )
+                    break
+
+            digest, size = sha256_file(tmp_path)
+            if expected_size is not None and size != expected_size:
+                tmp_path.unlink(missing_ok=True)
+                raise DualStateHubError(
+                    f"Download size mismatch for {dest_path.name}: "
+                    f"expected {expected_size}, got {size}."
+                )
+            tmp_path.replace(dest_path)
+            return digest
+
+    def _write_resolve_response(
+        self,
+        resp: httpx.Response,
+        tmp_path: Path,
+        offset: int,
+        *,
+        expected_size: int | None,
+        show_progress: bool | None,
+        desc: str,
+    ) -> None:
+        """Write a streaming 200 or 206 resolve response into tmp_path."""
+        if resp.status_code == 206:
+            _verify_content_range(resp.headers, offset)
+            mode = "ab"
+            resume_from = offset
+        else:
+            mode = "wb"
+            resume_from = 0
+
+        total = expected_size
+        if total is None:
+            cl = resp.headers.get("content-length")
+            if cl and cl.isdigit():
+                total = int(cl) + (resume_from if mode == "ab" else 0)
+
+        disabled = (not show_progress) if show_progress is not None else (not os.isatty(1))
+        with (
+            tmp_path.open(mode) as fh,
+            tqdm(
+                total=total,
+                unit="B",
+                unit_scale=True,
+                desc=desc,
+                disable=disabled,
+                initial=resume_from,
+            ) as pbar,
+        ):
+            for chunk in resp.iter_bytes():
+                fh.write(chunk)
+                pbar.update(len(chunk))
+
+    def _stream_resolve_to_file(
+        self,
+        url: str,
+        dest_path: Path,
+        tmp_path: Path,
+        offset: int,
+        *,
+        expected_size: int | None,
+        show_progress: bool | None,
+    ) -> None:
+        """Stream a resolved redirect URL to tmp_path, resuming on 416 or mid-stream drops."""
+        range_resets = 0
+        stream_retries = 0
+        while True:
+            headers = {"Range": f"bytes={offset}-"} if offset > 0 else None
+            try:
+                with self.http.stream("GET", url, headers=headers, include_auth=False) as resp:
+                    if resp.status_code == 416:
+                        if (
+                            expected_size is not None
+                            and offset == expected_size
+                            and tmp_path.exists()
+                        ):
+                            return
+                        if range_resets >= 2:
+                            raise DualStateHubError(
+                                f"Server repeatedly returned HTTP 416 for {dest_path.name}."
+                            )
+                        range_resets += 1
+                        tmp_path.unlink(missing_ok=True)
+                        offset = 0
+                        continue
+
+                    if resp.status_code not in (200, 206):
+                        resp.read()
+                        raise_for_status(resp)
+
+                    self._write_resolve_response(
+                        resp,
+                        tmp_path,
+                        offset,
+                        expected_size=expected_size,
+                        show_progress=show_progress,
+                        desc=dest_path.name,
+                    )
+                    return
+            except httpx.TransportError as exc:
+                if stream_retries >= self.http.max_retries or not _is_transient_error(exc):
+                    raise
+                stream_retries += 1
+                offset = tmp_path.stat().st_size if tmp_path.exists() else 0
+                time.sleep(_backoff_delay(stream_retries, None))
+                continue
+
+    def snapshot_download(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        revision: str = "main",
+        cache_dir: str | Path | None = None,
+        local_dir: str | Path | None = None,
+        allow_patterns: list[str] | None = None,
+        ignore_patterns: list[str] | None = None,
+        force_download: bool = False,
+        show_progress: bool | None = None,
+        max_workers: int = 4,
+        local_files_only: bool = False,
+    ) -> Path:
+        """Download a full repository snapshot over OCI into the cache or local_dir."""
+        effective_cache = cache_dir if cache_dir is not None else self.config.cache_dir
+        repo_dir = repo_cache_dir(repo_id, repo_type, cache_dir=effective_cache)
+
+        if self.config.offline or local_files_only:
+            if local_dir is not None and Path(local_dir).is_dir():
+                return Path(local_dir)
+            cached_commit = read_ref(repo_dir, revision) or revision
+            snap_dir = repo_dir / "snapshots" / cached_commit
+            if snap_dir.is_dir():
+                return snap_dir
+            raise OfflineError(f"Snapshot for {repo_id}@{revision} is not in cache while offline.")
+
+        info = self.repo_info(repo_id, repo_type=repo_type, revision=revision)
+        commit_sha = info.sha or revision
+
+        oci_name = oci_repo_name(repo_id, repo_type)
+        bearer = self.oci.get_bearer_token(oci_name, actions="pull")
+        manifest = self.oci.fetch_manifest(oci_name, revision, bearer)
+        layers = manifest.get("layers", [])
+
+        matched: list[tuple[str, dict[str, Any]]] = []
+        for layer in layers:
+            title = (layer.get("annotations") or {}).get("org.opencontainers.image.title")
+            if not title:
+                continue
+            if not _matches_patterns(title, allow_patterns, ignore_patterns):
+                continue
+            matched.append((title, layer))
+
+        if local_dir is not None:
+            out_dir = Path(local_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+
+            def _download_local(
+                pair: tuple[str, dict[str, Any]], show_progress_flag: bool | None
+            ) -> tuple[None, int]:
+                title, layer = pair
+                dest = safe_join(out_dir, title)
+                digest = layer["digest"]
+                size = layer.get("size") or 0
+                if not force_download and dest.is_file():
+                    existing_digest, _ = sha256_file(dest)
+                    if existing_digest == digest:
+                        return None, size
+                self.oci.download_blob(
+                    oci_name,
+                    digest,
+                    dest,
+                    bearer,
+                    expected_size=layer.get("size"),
+                    show_progress=show_progress_flag,
+                    desc=title,
+                    force_download=force_download,
+                )
+                return None, size
+
+            if max_workers > 1 and len(matched) > 1:
+                total_bytes = sum(layer.get("size") or 0 for _, layer in matched)
+                _run_concurrently(
+                    matched,
+                    lambda p: _download_local(p, False),
+                    max_workers=max_workers,
+                    total_bytes=total_bytes,
+                    desc=repo_id,
+                    show_progress=show_progress,
+                )
+            else:
+                for pair in matched:
+                    _download_local(pair, show_progress)
+            return out_dir
+
+        snapshot_dir = repo_dir / "snapshots" / commit_sha
+        snapshot_dir.mkdir(parents=True, exist_ok=True)
+
+        def _download_cache(
+            pair: tuple[str, dict[str, Any]], show_progress_flag: bool | None
+        ) -> tuple[None, int]:
+            title, layer = pair
+            target_file = safe_join(snapshot_dir, title)
+            digest = layer["digest"]
+            size = layer.get("size") or 0
+            blob_path = blob_path_for_oid(repo_dir, digest)
+            if force_download or not blob_path.is_file():
+                self.oci.download_blob(
+                    oci_name,
+                    digest,
+                    blob_path,
+                    bearer,
+                    expected_size=layer.get("size"),
+                    show_progress=show_progress_flag,
+                    desc=title,
+                    force_download=force_download,
+                )
+            link_or_copy_blob(blob_path, target_file)
+            return None, size
+
+        if max_workers > 1 and len(matched) > 1:
+            total_bytes = sum(layer.get("size") or 0 for _, layer in matched)
+            _run_concurrently(
+                matched,
+                lambda p: _download_cache(p, False),
+                max_workers=max_workers,
+                total_bytes=total_bytes,
+                desc=repo_id,
+                show_progress=show_progress,
+            )
+        else:
+            for pair in matched:
+                _download_cache(pair, show_progress)
+
+        write_ref(repo_dir, revision, commit_sha)
+        return snapshot_dir
+
+    # ------------------------------------------------------------------
+    # Organizations and account (monolith plane: hub.dualstate.eu/api)
+    # ------------------------------------------------------------------
+    def list_orgs(self) -> list[dict[str, Any]]:
+        """List organizations for the authenticated user."""
+        resp = self.http.request("GET", f"{self.config.hub_endpoint}/api/orgs")
+        return cast(list[dict[str, Any]], resp.json())
+
+    def create_org(self, slug: str, *, name: str | None = None) -> dict[str, Any]:
+        """Create a new organization (requires an account token)."""
+        payload: dict[str, Any] = {"slug": slug}
+        if name is not None:
+            payload["name"] = name
+        resp = self.http.request(
+            "POST",
+            f"{self.config.hub_endpoint}/api/orgs",
+            json=payload,
+            auth_token=self.account_token,
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def org_members(self, org: str) -> list[dict[str, Any]]:
+        """List members of an organization."""
+        resp = self.http.request(
+            "GET",
+            f"{self.config.hub_endpoint}/api/orgs/{org}/members",
+        )
+        return cast(list[dict[str, Any]], resp.json())
+
+    def list_hub_tokens(self) -> list[dict[str, Any]]:
+        """List hub tokens for the authenticated account (requires an account token)."""
+        resp = self.http.request(
+            "GET",
+            f"{self.config.hub_endpoint}/api/users/api-keys",
+            auth_token=self.account_token,
+        )
+        return cast(list[dict[str, Any]], resp.json())
+
+    def create_hub_token(
+        self,
+        name: str,
+        *,
+        scope: str = "write",
+        expires_in_days: int | None = None,
+        grants: list[dict[str, Any]] | None = None,
+        allow_mcp: bool = False,
+        allow_runtime_lease: bool = False,
+    ) -> dict[str, Any]:
+        """Create a hub token (requires an account token).
+
+        ``scope`` is ``read`` or ``write`` for an account-wide token; pass
+        ``grants`` instead for a namespace-scoped token. The secret is minted
+        once and returned under ``key``.
+        """
+        payload: dict[str, Any] = {"name": name, "scope": scope}
+        if expires_in_days is not None:
+            payload["expires_in_days"] = expires_in_days
+        if grants is not None:
+            payload["grants"] = grants
+        if allow_mcp:
+            payload["allow_mcp"] = allow_mcp
+        if allow_runtime_lease:
+            payload["allow_runtime_lease"] = allow_runtime_lease
+        resp = self.http.request(
+            "POST",
+            f"{self.config.hub_endpoint}/api/users/api-keys",
+            json=payload,
+            auth_token=self.account_token,
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def revoke_hub_token(self, token_id: str) -> dict[str, Any]:
+        """Revoke a hub token by ID (requires an account token)."""
+        resp = self.http.request(
+            "DELETE",
+            f"{self.config.hub_endpoint}/api/users/api-keys/{token_id}",
+            auth_token=self.account_token,
+        )
+        return resp.json() if resp.content else {"revoked": True, "id": token_id}
+
+    # ------------------------------------------------------------------
+    # Attestation (read only)
+    # ------------------------------------------------------------------
+    def verify_attestation(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        revision: str | None = None,
+    ) -> dict[str, Any]:
+        """Verify attestation evidence for a repository."""
+        params: dict[str, Any] = {"repo_id": repo_id, "repo_type": repo_type}
+        if revision:
+            params["revision"] = revision
+        resp = self.http.request(
+            "GET",
+            f"{self.config.endpoint}/api/certification/verify",
+            params=params,
+        )
+        return cast(dict[str, Any], resp.json())
+
+
+def login(
+    token: str,
+    *,
+    endpoint: str | None = None,
+    home_dir: str | Path | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    """Validate a hub token against /api/whoami-v2 and store it in credentials.json."""
+    api = DualStateApi(
+        token=token,
+        endpoint=endpoint,
+        home_dir=home_dir,
+        transport=transport,
+    )
+    try:
+        identity = api.whoami()
+    finally:
+        api.close()
+    save_token(token, home_dir=home_dir)
+    return identity
+
+
+def logout(*, home_dir: str | Path | None = None) -> bool:
+    """Remove the stored hub token from credentials.json."""
+    return delete_token(home_dir=home_dir)
+
+
+def ds_hub_download(
+    repo_id: str,
+    filename: str,
+    *,
+    repo_type: str = "model",
+    revision: str = "main",
+    cache_dir: str | Path | None = None,
+    local_dir: str | Path | None = None,
+    token: str | None = None,
+    force_download: bool = False,
+    local_files_only: bool = False,
+) -> Path:
+    """Download a single file from DualState Hub."""
+    with DualStateApi(token=token, cache_dir=cache_dir) as api:
+        return api.ds_hub_download(
+            repo_id,
+            filename,
+            repo_type=repo_type,
+            revision=revision,
+            cache_dir=cache_dir,
+            local_dir=local_dir,
+            force_download=force_download,
+            local_files_only=local_files_only,
+        )
+
+
+def snapshot_download(
+    repo_id: str,
+    *,
+    repo_type: str = "model",
+    revision: str = "main",
+    cache_dir: str | Path | None = None,
+    local_dir: str | Path | None = None,
+    allow_patterns: list[str] | None = None,
+    ignore_patterns: list[str] | None = None,
+    token: str | None = None,
+    force_download: bool = False,
+    local_files_only: bool = False,
+) -> Path:
+    """Download a repository snapshot from DualState Hub over OCI."""
+    with DualStateApi(token=token, cache_dir=cache_dir) as api:
+        return api.snapshot_download(
+            repo_id,
+            repo_type=repo_type,
+            revision=revision,
+            cache_dir=cache_dir,
+            local_dir=local_dir,
+            allow_patterns=allow_patterns,
+            ignore_patterns=ignore_patterns,
+            force_download=force_download,
+            local_files_only=local_files_only,
+        )

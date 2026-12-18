@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Lint
+        if: matrix.python-version == '3.13'
+        run: uv run ruff check .
+      - name: Format check
+        if: matrix.python-version == '3.13'
+        run: uv run ruff format --check .
+      - name: Type check
+        if: matrix.python-version == '3.13'
+        run: uv run mypy src
+      - name: Tests
+        run: uv run --python ${{ matrix.python-version }} pytest -q
+      - name: Build distribution
+        if: matrix.python-version == '3.13'
+        run: uv build
+      - name: Wheel smoke test
+        if: matrix.python-version == '3.13'
+        run: |
+          uv venv .smoke-venv
+          uv pip install --python .smoke-venv/bin/python dist/*.whl
+          .smoke-venv/bin/python -c "import dualstate_hub; assert dualstate_hub.__version__; print(dualstate_hub.__version__)"
+          .smoke-venv/bin/ds_hub version
+          .smoke-venv/bin/ds_hub env --json
+
+  cross-platform:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        python-version: ["3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Tests
+        run: uv run --python ${{ matrix.python-version }} pytest -q
+
+  macos-binary:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Build one-file binary
+        run: ./packaging/macos/build.sh
+      - name: Smoke gate
+        run: ./packaging/smoke.sh
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds_hub-macos
+          path: dist/macos/ds_hub-*
+          if-no-files-found: error
+
+  # Both jobs build inside python:3.13-slim-bookworm on a runner of the same
+  # architecture, so nothing is emulated and the glibc floor stays at 2.36.
+  # Building on the runner's own Ubuntu would link glibc 2.39 and break Debian 12.
+  linux-binary:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest # x86_64
+            arch: amd64
+          - runner: ubuntu-24.04-arm # native arm64
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build one-file binary
+        run: ./packaging/linux/build-container.sh ${{ matrix.arch }}
+      - name: Smoke gate in a container without Python
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src debian:bookworm-slim \
+            ./packaging/smoke.sh dist/linux/ds_hub-*-linux-${{ matrix.arch }}
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds_hub-linux-${{ matrix.arch }}
+          path: dist/linux/ds_hub-*
+          if-no-files-found: error

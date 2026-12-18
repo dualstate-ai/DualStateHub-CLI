@@ -1,0 +1,54 @@
+# Governance: `dualstate-hub` (`dualstate_hub` / `ds_hub`)
+
+`dualstate-hub` is an independent, vendor-neutral, open-source client for the
+DualState Hub registry, maintained under the `dualstate-ai` organization.
+
+## 1. License & No-CLA Pledge
+
+- **License:** [Apache License, Version 2.0](LICENSE).
+- **No CLA:** `dualstate-hub` does **not** require a Contributor License Agreement
+  (CLA) or copyright assignment. Contributors retain copyright on their contributions
+  and license them inbound = outbound under Apache-2.0 Section 5.
+- **DCO 1.1:** All commits must include a `Signed-off-by:` trailer certifying the
+  [Developer Certificate of Origin 1.1](https://developercertificate.org/).
+
+## 2. Core Independence Commitments
+
+1. **Zero phone-home telemetry:** Neither the library nor the CLI sends usage
+   telemetry or analytics of any kind.
+2. **Own-namespace configuration only:** The client reads only its own `DS_HUB_*`
+   and `DS_*` environment variables. It never reads `HF_*` variables, so Hugging
+   Face credentials and endpoints on the same machine are never mixed into DualState
+   Hub requests.
+3. **Native protocol implementations:** File bytes move over the OCI Distribution
+   Spec and repository metadata over the Hugging Face compatible REST API, both
+   implemented natively over `httpx`. There is no runtime dependency on `git`,
+   `git-lfs`, `oras`, `docker`, `crane`, or `huggingface_hub`.
+4. **No execution of fetched content:** Container repositories are managed as
+   registry artifacts. No downloaded layer is ever executed, on any platform.
+5. **Optional coupling to the rest of the estate:** The client stands alone.
+   Projects such as `dualstate-fl` integrate with DualState Hub through this
+   client as an optional extra; nothing in the core requires them.
+6. **Neutral foundation path:** If community adoption warrants multi-organization
+   stewardship, the project is structured (Apache-2.0, DCO-only, zero CLA, clean
+   trademark separation) to transition cleanly to a neutral open-source foundation
+   (e.g., Linux Foundation / PyTorch Foundation / Eclipse Foundation).
+
+## 3. Decision-Making & Changes
+
+- **Maintainer:** Massimo Roberto Scamarcia (`dualstate-ai`).
+- **Breaking changes:** Any breaking change to the `dualstate_hub` public API or the
+  `ds_hub` command surface requires a documented change entry in `CHANGELOG.md` and
+  a SemVer bump.
+- **Release artifacts:** Standalone binaries are built from tagged source and
+  attached to GitHub releases with a `SHA256SUMS` file; the PyPI wheel remains the
+  library distribution.
+
+## 4. Security & Claim Discipline
+
+- Security disclosures: report privately to `security@dualstate.ai` (see
+  [SECURITY.md](SECURITY.md)).
+- Public copy follows DualState's evidence-only discipline: supply chain scanning
+  and signed attestations are presented as evidence to review, and the project does
+  not claim regulatory compliance, formal certification, or quality guarantees for
+  hub content unless those properties are implemented and verified.

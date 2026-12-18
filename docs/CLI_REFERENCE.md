@@ -1,0 +1,329 @@
+# CLI reference
+
+Complete reference for the `ds_hub` command line tool: every command, every flag, the
+`--json` output contract, environment variables, and exit codes.
+
+DualState Hub™ is a trade mark. Hugging Face is a trade mark of Hugging Face, Inc.
+`dualstate-hub` is an independent project and is not affiliated with or endorsed by
+Hugging Face.
+
+## Conventions
+
+- `REPO_ID` is `namespace/name` (for example, `acme/bert-base`). A bare `name` works
+  for repositories in your own namespace.
+- `--repo-type` takes `model` (default), `dataset`, or `container`. Container
+  repositories are transferred as artifacts and are never executed by `ds_hub`.
+- `--revision` takes a branch, a tag, or a 40 hex character commit sha. The default
+  revision is `main`.
+- Commands that read from the hub support `--json`, which prints the full raw
+  machine-readable payload. Human output is a readable summary and is not a stable
+  interface; scripts should always use `--json`.
+- Destructive commands (`repo delete`, `repo delete-tag`, `repo delete-branch`,
+  `repo delete-file`, `cache delete-cache` without `--dry-run`) ask for confirmation
+  on an interactive terminal and refuse to run without `--yes` or `-y` otherwise.
+
+## Global options
+
+| Option | Meaning |
+| :-- | :-- |
+| `--version`, `-V` | Print `dualstate-hub <version>` and exit. Same output as `ds_hub version`. |
+| `--help` | Print help and exit. |
+| `--install-completion`, `--show-completion` | Shell completion helpers provided by the CLI framework. |
+
+Running `ds_hub` with no arguments prints help.
+
+## `ds_hub auth`
+
+Manage hub token authentication.
+
+### `ds_hub auth login`
+
+Validate a hub token and store it in `~/.dualstatehub/credentials.json` with `0600`
+permissions.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--token` | Hub token (`dshub_...`) created in the DualState Hub web interface. Prompted for and hidden when omitted. |
+
+### `ds_hub auth logout`
+
+Remove the stored credentials file. Revoking the token itself happens in the web
+interface; logout does not revoke.
+
+### `ds_hub auth whoami`
+
+Print the authenticated user and token role.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--json` | Full whoami payload. |
+
+## `ds_hub repo`
+
+Manage repositories, files, tags, and branches. Every `repo` subcommand accepts
+`--repo-type` (`model`, `dataset`, `container`).
+
+### `ds_hub repo create REPO_ID`
+
+Create a repository.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--private` | Create a private repository. |
+| `--org ORG` | Organization namespace, when `REPO_ID` does not carry one. |
+| `--exists-ok`, `--exist-ok` | Succeed if the repository already exists instead of failing. Matches `api.create_repo(..., exist_ok=True)`. |
+
+### `ds_hub repo delete REPO_ID`
+
+Delete a repository. Asks for confirmation unless `--yes` or `-y` is passed.
+
+### `ds_hub repo info REPO_ID`
+
+Show repository metadata.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--revision` | Branch, tag, or commit sha. |
+| `--json` | Full metadata payload. |
+
+### `ds_hub repo files REPO_ID`
+
+List files and directories in a repository tree.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--revision` | Branch, tag, or commit sha (default `main`). |
+| `--path` | Subdirectory path to list. |
+| `--recursive` | List all files recursively. |
+| `--json` | Full entries. |
+
+Human output is one line per entry: `type`, human-readable size (for example
+`18.4 MiB`), then `path`. `--json` keeps exact integer byte counts.
+
+### `ds_hub repo tags REPO_ID`
+
+List branches and tags. Supports `--json`.
+
+### `ds_hub repo tag REPO_ID TAG`
+
+Create a tag on a revision.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--revision` | Target revision (default `main`). |
+| `--message` | Optional tag message. |
+
+### `ds_hub repo branch REPO_ID BRANCH`
+
+Create a branch.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--starting-point` | Revision to branch from (default `main`). |
+
+### `ds_hub repo settings REPO_ID`
+
+Update visibility and anonymous-download settings.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--private` / `--no-private` | Set repository visibility. |
+| `--allow-anonymous` / `--no-allow-anonymous` | Allow or forbid anonymous downloads. |
+| `--json` | Updated settings payload. |
+
+### `ds_hub repo delete-tag REPO_ID TAG`
+
+Delete a tag. Confirmation unless `--yes` or `-y`. Supports `--json`.
+
+### `ds_hub repo delete-branch REPO_ID BRANCH`
+
+Delete a non-default branch. Confirmation unless `--yes` or `-y`. Supports `--json`.
+
+### `ds_hub repo delete-file REPO_ID PATH_IN_REPO`
+
+Delete a file from a revision.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--revision` | Target branch or tag (default `main`). |
+| `--commit-message` | Commit message annotation. |
+| `--yes`, `-y` | Skip confirmation. |
+| `--json` | Result payload including the new commit sha. |
+
+## `ds_hub download`
+
+Download a full repository snapshot, or a single file, into the local cache.
+
+```bash
+ds_hub download REPO_ID [FILENAME]
+```
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--revision` | Branch, tag, or commit sha (default `main`). |
+| `--repo-type` | `model`, `dataset`, or `container`. |
+| `--include GLOB` | Only download matching paths (repeatable). |
+| `--exclude GLOB` | Skip matching paths (repeatable). |
+| `--local-dir PATH` | Write into a plain local directory instead of the hub cache. |
+| `--token TOKEN` | Hub token override for this command. |
+| `--force-download` | Re-download files even if already cached. |
+| `--local-files-only` | Resolve from the local cache only, never from the network. |
+| `--max-workers N` | Concurrent transfer workers (default 4). |
+
+`--include` and `--exclude` cannot be combined with a single `FILENAME` argument.
+Without `FILENAME`, the whole snapshot downloads concurrently and resumes if
+interrupted. The command prints the resulting local path.
+
+## `ds_hub upload`
+
+Upload a local folder or file to a repository.
+
+```bash
+ds_hub upload FOLDER_OR_FILE REPO_ID
+```
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--path-in-repo PATH` | Target file path (single file) or subdirectory prefix (folder). |
+| `--revision` | Target branch or tag (default `main`). |
+| `--repo-type` | `model`, `dataset`, or `container`. |
+| `--commit-message MSG` | Commit message annotation. |
+| `--include GLOB` | Only upload matching local paths (repeatable). |
+| `--exclude GLOB` | Skip matching local paths (repeatable). |
+| `--delete-patterns GLOB` | Prune matching remote files before applying local files (repeatable; `'*'` replaces the remote tree under the prefix). |
+| `--max-workers N` | Concurrent upload workers (default 4). |
+| `--private` | Create the repository as private if it does not exist. |
+| `--token TOKEN` | Hub token override for this command. |
+
+Files already present in the target revision under the same content digest are
+skipped. The command prints the materialized commit sha.
+
+## `ds_hub search`
+
+Search models, datasets, and containers on DualState Hub.
+
+### `ds_hub search models [QUERY]` / `ds_hub search datasets [QUERY]`
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--filter tag:value` | Tag filter (repeatable). |
+| `--limit N` | Maximum results (default 20). |
+| `--semantic` | Rank results by meaning across repository cards and READMEs instead of keywords. Requires a query; cannot be combined with `--filter`. |
+| `--json` | Full result payloads. |
+
+### `ds_hub search containers [QUERY]`
+
+Same flags as `search models` minus `--semantic`. Container repositories are listed
+as artifacts; `ds_hub` never executes them.
+
+Human output is one line per result: repository id, then `score=` for semantic
+results, then `downloads=` and `private=`.
+
+## `ds_hub cache`
+
+Inspect and clean the local hub cache (`~/.dualstatehub/cache` by default).
+
+### `ds_hub cache dir`
+
+Print the resolved hub cache directory.
+
+### `ds_hub cache scan-cache`
+
+Scan the cache and report repositories, revisions, and reclaimable bytes. Supports
+`--json`. Human output prints sizes in binary units (for example `2.0 KiB`); `--json`
+reports exact integer bytes.
+
+### `ds_hub cache delete-cache`
+
+Delete cache entries.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--pattern GLOB` | Glob matching `repo_id` or the cache directory name. Without a pattern, only dangling blobs are removed. |
+| `--dry-run` | Preview the files and bytes without deleting. |
+| `--yes`, `-y` | Skip confirmation. |
+| `--json` | Full result payload with exact integer bytes. |
+
+## `ds_hub orgs`
+
+Manage organizations and membership. These commands need an account plane session
+token (`DS_HUB_ACCOUNT_TOKEN`), not a `dshub_` hub token.
+
+| Command | Meaning |
+| :-- | :-- |
+| `ds_hub orgs list` | List organizations for the authenticated account. Supports `--json`. |
+| `ds_hub orgs create SLUG [--name NAME]` | Create an organization. |
+| `ds_hub orgs members ORG` | List members of an organization. Supports `--json`. |
+
+## `ds_hub verify`
+
+Read supply chain evidence for a repository: scan status and attestation state. This
+is evidence to review, not a quality or regulatory guarantee.
+
+```bash
+ds_hub verify REPO_ID [--revision REVISION] [--repo-type TYPE] [--json]
+```
+
+Human output prints repository, revision and digest when present, the pipeline
+status, and the attestation state. `--json` returns the full payload including the
+signed attestation envelope.
+
+## `ds_hub env`
+
+Print the resolved configuration and environment: version, platform, whether the
+binary is frozen, all three endpoint hosts, home and cache directories, and offline
+mode. Supports `--json`.
+
+## `ds_hub version`
+
+Print `dualstate-hub <version>`. Identical output to the root `--version` flag.
+
+## Environment variables
+
+The client reads only its own namespace. It never reads `HF_*` variables.
+
+| Variable | Meaning | Default |
+| :-- | :-- | :-- |
+| `DS_HUB_TOKEN` | Hub token (`dshub_...`). | None |
+| `DS_HUB_ENDPOINT` | Registry control plane host root. | `https://registry.dualstate.eu` |
+| `DS_HUB_OCI` | OCI data plane host. | `https://oci.dualstate.eu` |
+| `DS_HUB_ACCOUNT_ENDPOINT` | Account plane host. | `https://hub.dualstate.eu` |
+| `DS_HUB_ACCOUNT_TOKEN` | Session token for account-admin operations (`orgs`, token minting). | None |
+| `DS_HUB_HOME` | Configuration and credentials directory. | `~/.dualstatehub` |
+| `DS_CACHE_DIR` | Content-addressed cache directory. | `~/.dualstatehub/cache` |
+| `DS_HUB_OFFLINE` | Disable network access (`1`, `true`, `yes`, `on`). | `false` |
+
+## Exit codes
+
+| Code | Meaning |
+| :-- | :-- |
+| `0` | Success. |
+| `1` | Error: a hub, network, or validation failure (with a hint on stderr), or a declined confirmation. |
+| `2` | Usage error: malformed flags or arguments. |
+| `130` | Interrupted with `KeyboardInterrupt`; in-flight OCI upload sessions are cancelled. |
+
+## Standalone binaries
+
+`ds_hub` is also distributed as self-contained executables attached to each GitHub
+release, for machines without a Python installation:
+
+| Asset | Platform |
+| :-- | :-- |
+| `ds_hub-<version>-arm64` | macOS, Apple Silicon (`arm64`) |
+| `ds_hub-<version>-linux-amd64` | Linux, x86_64 |
+| `ds_hub-<version>-linux-arm64` | Linux, aarch64 |
+
+Details that matter in practice:
+
+- The macOS artifact carries a Developer ID signature and a notarization ticket, so
+  Gatekeeper accepts it on first download.
+- The Linux artifacts require glibc 2.35 or newer (Debian 12, Ubuntu 22.04, and
+  newer). They are built inside `python:3.13-slim-bookworm`.
+- One-file binaries extract into `/tmp` at startup. On hardened hosts with a `noexec`
+  or read-only `/tmp`, use the `pip` or `uv` installation instead.
+- The binaries ship the same command surface and the same registry behaviour as the
+  wheel. They add no commands, and they never execute container repositories.
+- Every release also carries a `SHA256SUMS` file; verify a download with
+  `sha256sum -c SHA256SUMS`.
+
+Building the binaries from source is documented in [PACKAGING.md](PACKAGING.md).

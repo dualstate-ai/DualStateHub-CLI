@@ -1,0 +1,57 @@
+# CarverCI pipeline: the Linux half of .github/workflows/ci.yml.
+# The cross-platform job (macos-latest + windows-latest) stays on
+# GitHub until CarverCI has a native runner; publish.yml needs a PyPI
+# token behind a protected environment and is not replicated here.
+#
+# Images are fully qualified: the executor's podman has no
+# unqualified-search registries.
+#
+# GitHub's `if: matrix.python-version == '3.13'` step conditionals have
+# no CarverCI equivalent, so the 3.13-only steps (lint, format check,
+# mypy, build, wheel smoke) live in their own job.
+#
+# uv supplies the interpreters: a combination whose version matches the
+# image's Python runs on the system interpreter (no download); the
+# others are fetched by uv into UV_PYTHON_INSTALL_DIR. Both uv
+# directories live on the job's tmpfs because the container rootfs is
+# read-only, and the baseline job environment already routes
+# `pip install` to /tmp/deps on PATH.
+
+# Security scanning: the bundled CarverCI templates are this repo's
+# security gate. Reports land under reports/ as pipeline artifacts,
+# red or green (a failed job's reports are evidence too).
+include:
+  - template: security/sast
+  - template: security/deps
+  - template: security/secrets
+
+stages: [check]
+
+variables:
+  UV_CACHE_DIR: /tmp/uv-cache
+  UV_PYTHON_INSTALL_DIR: /tmp/uv-python
+
+jobs:
+  tests:
+    stage: check
+    image: docker.io/library/python:3.13-slim
+    matrix:
+      python: ["3.11", "3.12", "3.13"]
+    script:
+      - pip install uv
+      - uv run --python "$python" pytest -q
+
+  checks-3.13:
+    stage: check
+    image: docker.io/library/python:3.13-slim
+    script:
+      - pip install uv
+      - uv run ruff check .
+      - uv run ruff format --check .
+      - uv run mypy src
+      - uv build
+      - uv venv .smoke-venv
+      - uv pip install --python .smoke-venv/bin/python dist/*.whl
+      - '.smoke-venv/bin/python -c "import dualstate_hub; assert dualstate_hub.__version__; print(dualstate_hub.__version__)"'
+      - .smoke-venv/bin/ds_hub version
+      - .smoke-venv/bin/ds_hub env --json

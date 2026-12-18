@@ -1,0 +1,74 @@
+# Changelog
+
+All notable changes to `dualstate-hub` are documented in this file.
+
+## 0.2.0
+
+### CLI (`ds_hub`)
+
+- Added a root `--version` / `-V` option, in addition to `ds_hub version`.
+- Fixed `ds_hub verify`: `--json` now emits the full raw payload, and the default
+  output prints a readable summary (repository, revision, digest, scan status,
+  attestation state, and the server disclaimer when present) instead of duplicating
+  the JSON.
+- Added `--exist-ok` as an alias of `--exists-ok` on `ds_hub repo create`, matching
+  `api.create_repo(..., exist_ok=True)`.
+- Human-readable byte sizes (for example `18.4 MiB`) in the default output of
+  `ds_hub cache scan-cache`, `ds_hub cache delete-cache`, and `ds_hub repo files`;
+  `--json` keeps exact integer bytes.
+- Added `ds_hub search containers` and a `--semantic` option on `ds_hub search
+  models` and `ds_hub search datasets`, wired to `api.list_containers()` and
+  `api.semantic_search()`.
+- Expanded the actionable error hints to cover `AnonymousDownloadError`,
+  `RepositoryNotFoundError`, `GatedRepoError`, and `RateLimitError` (showing the
+  server's `retry_after` when present).
+- Plain-English pass over the command and option help strings.
+
+### Documentation
+
+- Rewrote `README.md` for humans: plain-English opening, every technical concept
+  explained and linked on first mention, standalone binary installation notes, and a
+  progressive quickstart.
+- Added the user documentation suite: `docs/GETTING_STARTED.md`,
+  `docs/CONCEPTS.md`, `docs/PYTHON_SDK_GUIDE.md`, `docs/CLI_REFERENCE.md`, and
+  `docs/MIGRATING_FROM_HUGGINGFACE_HUB.md`.
+- Replaced the internal binary runbooks with a sanitized contributor packaging
+  guide, `docs/PACKAGING.md`.
+- Added `SECURITY.md` (disclosure policy, credential storage, digest verification,
+  TLS posture) and `GOVERNANCE.md` (Apache-2.0, DCO 1.1, no CLA, zero telemetry).
+- Removed internal sprint artifacts (implementation and readiness specs, session
+  prompts) from the public tree and stripped internal tracker comments from
+  `.carverci.yml`.
+
+### Packaging
+
+- The source distribution now includes `SECURITY.md` and `GOVERNANCE.md` and stays
+  limited to package sources and public metadata.
+
+## 0.1.1
+
+- Restricted PyPI source distribution (`sdist`) contents to package sources and public metadata only.
+- Removed internal specification links from `README.md` ahead of PyPI publication.
+
+## 0.1.0
+
+Initial public release of `dualstate-hub` (`dualstate_hub` Python library and `ds_hub` CLI).
+
+### Library (`dualstate_hub`)
+
+- Added `DualStateApi` covering authentication (`whoami`), repository management (`create_repo`, `delete_repo`, `repo_info`, `repo_metadata`, `update_repo_settings`, `update_repo_card`, `repo_readme`), listing and search (`list_models`, `iter_models`, `list_datasets`, `iter_datasets`, `list_containers`, `iter_containers`, `list_tags`, `search`, `semantic_search`), files and revisions (`list_repo_tree`, `list_repo_files`, `get_paths_info`, `list_repo_refs`, `create_tag`, `delete_tag`, `create_branch`, `delete_branch`), organizations and account-admin helpers (`list_orgs`, `create_org`, `org_members`, `list_hub_tokens`, `create_hub_token`, `revoke_hub_token`), and read-only attestation verification (`verify_attestation`).
+- Added native Python OCI distribution transfers (`upload_file`, `upload_folder` with `path_in_repo` and `delete_patterns`, `delete_file`, `snapshot_download`) and single-file resolve downloads (`ds_hub_download`), plus top-level convenience helpers (`login`, `logout`, `ds_hub_download`, `snapshot_download`).
+- Added content-addressed local cache management (`scan_cache`, `delete_cache`) under `$DS_CACHE_DIR/hub` with per-path file locking (`filelock`), atomic ref updates, unified sha256 blob keying, and per-call `local_files_only` support.
+- Added HTTP transport resilience: separate connect/read/write/pool timeouts, exponential backoff with jitter for transient `429`/`5xx` responses and transport errors (including `WriteTimeout`), RFC 9110 HTTP-date and delay-seconds `Retry-After` parsing, HTTP Range download resumption, OCI chunked upload `416` offset recovery, OCI bearer token caching and `401` refresh, concurrent multi-file transfers (`max_workers`), and single-attempt OCI upload session cancellation on interrupt.
+- Added typed exception hierarchy (`DualStateHubError`, `AuthError`, `RepositoryNotFoundError`, `EntryNotFoundError`, `GatedRepoError`, `AnonymousDownloadError`, `QuotaExceededError`, `RateLimitError`, `ConflictError`, `ValidationError`, `UnsupportedFeatureError`, `OfflineError`) and configurable subscription warning handling.
+- Added PEP 561 `py.typed` marker and dynamic version resolution via `importlib.metadata`.
+
+### CLI (`ds_hub`)
+
+- Added `ds_hub auth` (`login`, `logout`, `whoami`), `ds_hub repo` (`create`, `delete`, `info`, `files`, `tags`, `tag`, `delete-tag`, `branch`, `delete-branch`, `delete-file`, `settings`), `ds_hub download` (snapshot and single-file modes), `ds_hub upload` (folder and single-file modes with `--path-in-repo` and `--delete-patterns`), `ds_hub search` (`models`, `datasets`), `ds_hub cache` (`dir`, `scan-cache`, `delete-cache --dry-run`), `ds_hub orgs` (`list`, `create`, `members`), `ds_hub verify`, `ds_hub env`, and `ds_hub version`.
+- Added interactive confirmation prompts (`--yes`/`-y`) on destructive commands, clean stderr subscription notices, actionable error hints for authentication, quota, and offline errors, and exit code `130` on `KeyboardInterrupt`.
+
+### Distribution
+
+- Added a self-contained macOS `arm64` build of `ds_hub` (`packaging/macos/`), so the CLI runs without a Python installation. The built artifact is attached to GitHub releases.
+- Added self-contained Linux builds of `ds_hub` for `amd64` and `arm64` (`packaging/linux/`), built inside `python:3.13-slim-bookworm` so they require glibc 2.35 or newer. Both are attached to GitHub releases next to the macOS asset, together with a `SHA256SUMS` file. The smoke gate (`packaging/smoke.sh`) is shared by both platforms.

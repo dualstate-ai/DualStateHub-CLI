@@ -1,0 +1,154 @@
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Target package index
+        type: choice
+        default: testpypi
+        options:
+          - testpypi
+          - pypi
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Smoke test built wheel
+        run: |
+          uv venv .smoke-venv
+          uv pip install --python .smoke-venv/bin/python dist/*.whl
+          .smoke-venv/bin/python -c "import dualstate_hub; assert dualstate_hub.__version__"
+          .smoke-venv/bin/ds_hub version
+          .smoke-venv/bin/ds_hub env --json
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+
+  publish-pypi:
+    needs: build
+    if: github.event_name == 'release' || inputs.repository == 'pypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/dualstate-hub
+    permissions:
+      id-token: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-testpypi:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.repository == 'testpypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/dualstate-hub
+    permissions:
+      id-token: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+      - name: Publish to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  release-assets:
+    # An ad-hoc signed asset is rejected by Gatekeeper on download, so the job
+    # stays off until the signing and notarization steps are in place. Turn it
+    # on by setting the repository variable MACOS_SIGNING to true together with
+    # the certificate and notarization secrets.
+    if: github.event_name == 'release' && vars.MACOS_SIGNING == 'true'
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Build one-file binary
+        run: ./packaging/macos/build.sh
+      - name: Smoke gate
+        run: ./packaging/smoke.sh
+      - name: Attach binary to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/macos/ds_hub-* --clobber
+
+  release-linux-assets:
+    # Linux needs no signing or notarization, so these assets land on every
+    # release. Each architecture builds in python:3.13-slim-bookworm on a
+    # runner of the same architecture: native, never emulated, and pinned to
+    # the glibc 2.36 floor.
+    if: github.event_name == 'release'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest # x86_64
+            arch: amd64
+          - runner: ubuntu-24.04-arm # native arm64
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build one-file binary
+        run: ./packaging/linux/build-container.sh ${{ matrix.arch }}
+      - name: Smoke gate in a container without Python
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src debian:bookworm-slim \
+            ./packaging/smoke.sh dist/linux/ds_hub-*-linux-${{ matrix.arch }}
+      - name: Attach binary to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/linux/ds_hub-* --clobber
+
+  release-sums:
+    # Covers whatever ended up on the release, so a skipped macOS job simply
+    # leaves that line out instead of failing the checksums.
+    needs: [release-assets, release-linux-assets]
+    if: always() && github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checksum the attached assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ github.event.release.tag_name }}"
+          mkdir -p sums && cd sums
+          gh release download "$tag" --repo "${{ github.repository }}" --clobber --dir .
+          rm -f SHA256SUMS
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$tag" --repo "${{ github.repository }}" SHA256SUMS --clobber
