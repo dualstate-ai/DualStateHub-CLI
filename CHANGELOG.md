@@ -2,6 +2,22 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.2.1
+
+### License
+
+- Relicensed from Apache-2.0 to the MIT + NO CLAUDE License (MITNC-1.0,
+  <https://github.com/the-shop/mitnc>), a source-available license and not
+  OSI-approved open source. Anthropic, PBC and its affiliates are excluded
+  parties, and all rights are reserved against them.
+- Copyright holder: 2026 Massimo Roberto Scamarcia.
+- Package metadata updated: `License-Expression: LicenseRef-MITNC-1.0`,
+  `LICENSE` included in the wheel and sdist, and the Apache OSI classifier
+  removed.
+- Standalone `ds_hub` binaries embed the license text, and `LICENSE` is attached
+  to GitHub release assets.
+- No functional API or CLI behavior changes in this release.
+
 ## 0.2.0
 
 ### CLI (`ds_hub`)

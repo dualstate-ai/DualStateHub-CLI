@@ -36,6 +36,7 @@ uv run --with "pyinstaller==$pyinstaller_version" pyinstaller \
   --onefile \
   --name ds_hub \
   --copy-metadata dualstate-hub \
+  --add-data "$repo_root/LICENSE:." \
   --collect-data certifi \
   --distpath "$out_dir" \
   --workpath "$work_dir" \

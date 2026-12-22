@@ -1,14 +1,18 @@
 # Governance: `dualstate-hub` (`dualstate_hub` / `ds_hub`)
 
-`dualstate-hub` is an independent, vendor-neutral, open-source client for the
+`dualstate-hub` is an independent, vendor-neutral, source-available client for the
 DualState Hub registry, maintained under the `dualstate-ai` organization.
 
 ## 1. License & No-CLA Pledge
 
-- **License:** [Apache License, Version 2.0](LICENSE).
+- **License:** [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), an upstream license
+  published at <https://github.com/the-shop/mitnc>. MITNC-1.0 is a source-available
+  license, not OSI-approved open source: it excludes Anthropic, PBC and its
+  affiliates, and all rights are reserved against them.
 - **No CLA:** `dualstate-hub` does **not** require a Contributor License Agreement
   (CLA) or copyright assignment. Contributors retain copyright on their contributions
-  and license them inbound = outbound under Apache-2.0 Section 5.
+  and license them inbound = outbound under MITNC-1.0, on the same terms as the
+  project, including its notice and flow-down condition.
 - **DCO 1.1:** All commits must include a `Signed-off-by:` trailer certifying the
   [Developer Certificate of Origin 1.1](https://developercertificate.org/).
 
@@ -29,10 +33,11 @@ DualState Hub registry, maintained under the `dualstate-ai` organization.
 5. **Optional coupling to the rest of the estate:** The client stands alone.
    Projects such as `dualstate-fl` integrate with DualState Hub through this
    client as an optional extra; nothing in the core requires them.
-6. **Neutral foundation path:** If community adoption warrants multi-organization
-   stewardship, the project is structured (Apache-2.0, DCO-only, zero CLA, clean
-   trademark separation) to transition cleanly to a neutral open-source foundation
-   (e.g., Linux Foundation / PyTorch Foundation / Eclipse Foundation).
+6. **Stewardship path:** If community adoption warrants multi-organization
+   stewardship, the project is structured (MITNC-1.0, DCO-only, zero CLA, clean
+   trademark separation) so stewardship can be handed over without a CLA.
+   MITNC-1.0 is source-available and not OSI/FSF free software, so any relicensing
+   is a separate, publicly documented decision.
 
 ## 3. Decision-Making & Changes
 

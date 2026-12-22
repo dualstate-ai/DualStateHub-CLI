@@ -248,5 +248,10 @@ documented in
 
 ## License
 
-Apache-2.0. See the [LICENSE](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/LICENSE)
-file included with this distribution.
+The [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/the-shop/mitnc),
+copyright 2026 Massimo Roberto Scamarcia. This is a source-available license, not
+OSI-approved open source: it grants broad permission to use, modify, and
+distribute the work, while Anthropic, PBC and its affiliates are excluded parties
+and all rights are reserved against them. See the
+[LICENSE](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/LICENSE) file
+included with this distribution.

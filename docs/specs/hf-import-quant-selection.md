@@ -1,6 +1,6 @@
-# Follow-up spec: HF import with quant, mmproj and MTP selection (0.2.1)
+# Follow-up spec: HF import with quant, mmproj and MTP selection (0.2.2)
 
-**Status:** planned follow-up for `dualstate-hub` **0.2.1**. Not implemented in 0.2.0.
+**Status:** planned follow-up for `dualstate-hub` **0.2.2**. Not implemented in 0.2.0.
 **Depends on:** DualState Hub server support (`GET /api/imports/preview` and
 `selected_files` on `POST /api/imports`), implemented in `DualStateHub` on 2026-12-18.
 
@@ -11,7 +11,7 @@ The hub now lets a user choose which GGUF quantizations, vision projectors
 mirroring every quant in repositories such as
 `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`. The web import modal ships that
 selector. The CLI and Python SDK in 0.2.0 have no Hugging Face import surface yet,
-so 0.2.1 adds the import commands and the same selection contract to both, with no
+so 0.2.2 adds the import commands and the same selection contract to both, with no
 default that mirrors every quantization.
 
 ## Server contract to consume
@@ -95,7 +95,7 @@ namespace. The CLI must not duplicate that policy; it maps the server's 401/403/
 to the existing typed errors and hints. The client must never read `HF_*` variables
 or contact Hugging Face directly.
 
-## Python SDK (0.2.1)
+## Python SDK (0.2.2)
 
 Add Pydantic models in `src/dualstate_hub/models.py`:
 
@@ -129,7 +129,7 @@ Add methods on `DualStateApi`:
 Update `docs/PYTHON_SDK_GUIDE.md` with a recipe: preview, choose labels, call
 `import_hf_repo(..., selected_files=...)`, and print the job response.
 
-## CLI `ds_hub import` (0.2.1)
+## CLI `ds_hub import` (0.2.2)
 
 Add a root command, matching the existing root-level `download` and `upload`
 commands:
@@ -216,6 +216,6 @@ ds_hub import unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF \
 
 ## Release
 
-Target version **0.2.1**: bump `pyproject.toml`, `src/dualstate_hub/_version.py`
+Target version **0.2.2**: bump `pyproject.toml`, `src/dualstate_hub/_version.py`
 and `CHANGELOG.md`, then run the existing release/packaging flow. This spec does
 not change the 0.2.0 tag or existing download/upload behavior.
