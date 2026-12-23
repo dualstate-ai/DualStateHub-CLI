@@ -16,6 +16,7 @@ from dualstate_hub.api import DualStateApi
 from dualstate_hub.api import login as sdk_login
 from dualstate_hub.api import logout as sdk_logout
 from dualstate_hub.cache import delete_cache, get_hub_cache_dir, scan_cache
+from dualstate_hub.checkpoint import parse_repo_ref, validate_kind
 from dualstate_hub.config import load_config
 from dualstate_hub.errors import (
     AnonymousDownloadError,
@@ -27,6 +28,9 @@ from dualstate_hub.errors import (
     RateLimitError,
     RepositoryNotFoundError,
 )
+
+REPO_TYPE_CHOICE = ("model", "dataset", "container", "checkpoint")
+_REPO_TYPE_HELP = f"Repository type: {', '.join(REPO_TYPE_CHOICE)}."
 
 app = typer.Typer(
     name="ds_hub",
@@ -40,12 +44,20 @@ search_app = typer.Typer(
 )
 cache_app = typer.Typer(help="Inspect and clean the local hub cache.", no_args_is_help=True)
 orgs_app = typer.Typer(help="Manage organizations and membership.", no_args_is_help=True)
+runs_app = typer.Typer(
+    help="Manage training runs: create, join, attach checkpoint repos.", no_args_is_help=True
+)
+checkpoint_app = typer.Typer(
+    help="Push, pull, and list training checkpoint uploads.", no_args_is_help=True
+)
 
 app.add_typer(auth_app, name="auth")
 app.add_typer(repo_app, name="repo")
 app.add_typer(search_app, name="search")
 app.add_typer(cache_app, name="cache")
 app.add_typer(orgs_app, name="orgs")
+app.add_typer(runs_app, name="run")
+app.add_typer(checkpoint_app, name="checkpoint")
 
 
 def _emit_json(data: Any) -> None:
@@ -121,8 +133,8 @@ def _handle_error(exc: Exception) -> None:
         )
     elif isinstance(exc, RepositoryNotFoundError):
         typer.echo(
-            "Hint: check the namespace/name spelling and --repo-type (model, dataset, or"
-            " container), and that your token can see private repositories.",
+            "Hint: check the namespace/name spelling and --repo-type (model, dataset,"
+            " container, or checkpoint), and that your token can see private repositories.",
             err=True,
         )
     elif isinstance(exc, GatedRepoError):
@@ -226,9 +238,7 @@ def auth_whoami(
 @repo_app.command("create")
 def repo_create(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name or name)."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     private: bool = typer.Option(False, "--private", help="Create a private repository."),
     org: str | None = typer.Option(None, "--org", help="Organization namespace if not in repo_id."),
     exists_ok: bool = typer.Option(
@@ -256,9 +266,7 @@ def repo_create(
 @repo_app.command("delete")
 def repo_delete(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
 ) -> None:
     """Delete a repository from DualState Hub."""
@@ -274,9 +282,7 @@ def repo_delete(
 @repo_app.command("info")
 def repo_info(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     revision: str | None = typer.Option(None, "--revision", help="Branch, tag, or commit sha."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:
@@ -300,9 +306,7 @@ def repo_info(
 @repo_app.command("files")
 def repo_files(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     revision: str = typer.Option("main", "--revision", help="Branch, tag, or commit sha."),
     path: str | None = typer.Option(None, "--path", help="Subdirectory path."),
     recursive: bool = typer.Option(False, "--recursive", help="List files recursively."),
@@ -330,9 +334,7 @@ def repo_files(
 @repo_app.command("tags")
 def repo_tags(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:
     """List refs and tags for a repository."""
@@ -355,9 +357,7 @@ def repo_tag(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
     tag: str = typer.Argument(..., help="Tag name to create."),
     revision: str = typer.Option("main", "--revision", help="Target revision."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     message: str | None = typer.Option(None, "--message", help="Optional tag message."),
 ) -> None:
     """Create a tag on a repository revision."""
@@ -374,9 +374,7 @@ def repo_branch(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
     branch: str = typer.Argument(..., help="Branch name to create."),
     starting_point: str = typer.Option("main", "--starting-point", help="Starting revision."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
 ) -> None:
     """Create a branch on a repository."""
     try:
@@ -390,9 +388,7 @@ def repo_branch(
 @repo_app.command("settings")
 def repo_settings(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     private: bool | None = typer.Option(
         None, "--private/--no-private", help="Set repository visibility."
     ),
@@ -422,9 +418,7 @@ def repo_settings(
 def repo_delete_tag(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
     tag: str = typer.Argument(..., help="Tag name to delete."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:
@@ -445,9 +439,7 @@ def repo_delete_tag(
 def repo_delete_branch(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
     branch: str = typer.Argument(..., help="Branch name to delete."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:
@@ -468,9 +460,7 @@ def repo_delete_branch(
 def repo_delete_file(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
     path_in_repo: str = typer.Argument(..., help="File path inside the repository."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     revision: str = typer.Option("main", "--revision", help="Target branch or tag."),
     commit_message: str | None = typer.Option(
         None, "--commit-message", help="Commit message annotation."
@@ -511,9 +501,7 @@ def download_cmd(
         None, help="Optional single file path in the repository to download."
     ),
     revision: str = typer.Option("main", "--revision", help="Branch, tag, or commit sha."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     include: list[str] | None = typer.Option(None, "--include", help="Glob patterns to include."),
     exclude: list[str] | None = typer.Option(None, "--exclude", help="Glob patterns to exclude."),
     local_dir: Path | None = typer.Option(
@@ -572,9 +560,7 @@ def upload_cmd(
         help="Target file path or subdirectory prefix in the repository.",
     ),
     revision: str = typer.Option("main", "--revision", help="Target branch or tag."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     commit_message: str | None = typer.Option(
         None, "--commit-message", help="Commit message annotation."
     ),
@@ -901,6 +887,381 @@ def orgs_members(
 
 
 # ----------------------------------------------------------------------
+# run (training runs)
+# ----------------------------------------------------------------------
+def _parse_metadata(items: list[str] | None) -> dict[str, Any]:
+    """Parse repeated ``key=value`` options into a nested dict when dotted."""
+    metadata: dict[str, Any] = {}
+    for item in items or []:
+        if "=" not in item:
+            raise typer.BadParameter(f"--metadata expects key=value, got {item!r}")
+        key, raw = item.split("=", 1)
+        key = key.strip()
+        if not key:
+            raise typer.BadParameter(f"--metadata expects a non-empty key in {item!r}")
+        try:
+            value: Any = json.loads(raw)
+        except ValueError:
+            value = raw
+        target = metadata
+        parts = key.split(".")
+        for part in parts[:-1]:
+            nested = target.get(part)
+            if not isinstance(nested, dict):
+                nested = {}
+                target[part] = nested
+            target = nested
+        target[parts[-1]] = value
+    return metadata
+
+
+def _parse_file_kinds(items: list[str] | None) -> dict[str, str] | None:
+    """Parse repeated ``KIND=PATH`` options into a ``{path: kind}`` map."""
+    if not items:
+        return None
+    artifacts: dict[str, str] = {}
+    for item in items:
+        if "=" not in item:
+            raise typer.BadParameter(f"--file expects KIND=PATH, got {item!r}")
+        kind, path = item.split("=", 1)
+        validate_kind(kind.strip())
+        if not path.strip():
+            raise typer.BadParameter(f"--file expects a path in {item!r}")
+        artifacts[path.strip()] = kind.strip()
+    return artifacts
+
+
+def _read_metrics_option(value: str | None) -> dict[str, Any]:
+    """Read manifest metrics from a JSON file or ``-`` (stdin)."""
+    if value is None:
+        return {}
+    if value == "-":
+        raw = sys.stdin.read()
+    else:
+        try:
+            raw = Path(value).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise typer.BadParameter(f"could not read --metrics {value}: {exc}") from exc
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise typer.BadParameter(f"--metrics must contain a JSON object: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise typer.BadParameter("--metrics must contain a JSON object")
+    return cast(dict[str, Any], parsed)
+
+
+def _print_run(run: Any, *, verbose: bool = False) -> None:
+    title = run.title or ""
+    typer.echo(f"id: {run.id}")
+    typer.echo(f"namespace: {run.namespace}")
+    typer.echo(f"status: {run.status}")
+    typer.echo(f"mode: {run.mode}")
+    if title:
+        typer.echo(f"title: {title}")
+    if run.framework:
+        typer.echo(f"framework: {run.framework}")
+    if verbose:
+        if run.baseModel is not None:
+            ref = run.baseModel
+            typer.echo(f"base_model: {ref.namespace}/{ref.name}@{ref.revision or 'main'}")
+        for dataset in run.datasets:
+            typer.echo(f"dataset: {dataset.namespace}/{dataset.name}@{dataset.revision or 'main'}")
+        for member in run.members:
+            typer.echo(f"member: {member.username}\t{member.role}")
+        for repo in run.repos:
+            typer.echo(
+                f"repo: {repo.namespace}/{repo.name}\tuploads={repo.uploadCount}"
+                f"\tlatest={repo.latestLabel or ''}"
+            )
+
+
+@runs_app.command("create")
+def run_create(
+    title: str | None = typer.Option(None, "--title", help="Human title for the run."),
+    mode: str = typer.Option("local", "--mode", help="local, simulation, or federated."),
+    framework: str | None = typer.Option(None, "--framework", help="Framework name (e.g. flower)."),
+    base_model: str | None = typer.Option(
+        None, "--base-model", help="Base model ref as namespace/name[@revision]."
+    ),
+    dataset: list[str] | None = typer.Option(
+        None, "--dataset", help="Dataset ref as namespace/name[@revision] (repeatable)."
+    ),
+    metadata: list[str] | None = typer.Option(
+        None, "--metadata", help="Metadata key=value (repeatable; dotted keys nest)."
+    ),
+    organization: str | None = typer.Option(
+        None, "--organization", "--org", help="Organization namespace owning the run."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Create a training run owned by your personal or organization namespace."""
+    try:
+        base_ref = parse_repo_ref(base_model) if base_model else None
+        dataset_refs = [parse_repo_ref(item) for item in dataset or []]
+        with _api() as api:
+            run = api.create_training_run(
+                title=title,
+                mode=mode,
+                framework=framework,
+                organization=organization,
+                base_model=base_ref,
+                datasets=dataset_refs or None,
+                metadata=_parse_metadata(metadata),
+            )
+        if json_output:
+            _emit_json(run.model_dump())
+            return
+        _print_run(run)
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("list")
+def run_list(
+    scope: str | None = typer.Option(None, "--scope", help="mine, joined, or namespace."),
+    status: str | None = typer.Option(None, "--status", help="active or archived."),
+    namespace: str | None = typer.Option(None, "--namespace", help="Owning namespace."),
+    limit: int = typer.Option(50, "--limit", help="Maximum runs to list."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List training runs visible to the authenticated account."""
+    try:
+        with _api() as api:
+            runs = api.list_training_runs(
+                scope=scope, status=status, namespace=namespace, limit=limit
+            )
+        if json_output:
+            _emit_json([run.model_dump() for run in runs])
+            return
+        for run in runs:
+            typer.echo(
+                f"{run.id}\t{run.status}\t{run.mode}\t{run.title or ''}\t{run.updatedAt or ''}"
+            )
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("show")
+def run_show(
+    run_id: str = typer.Argument(..., help="Training run id (run_...)."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Show a training run with its members and attached checkpoint repos."""
+    try:
+        with _api() as api:
+            run = api.get_training_run(run_id)
+        if json_output:
+            _emit_json(run.model_dump())
+            return
+        _print_run(run, verbose=True)
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("join")
+def run_join(run_id: str = typer.Argument(..., help="Training run id (run_...).")) -> None:
+    """Join a training run as a participant."""
+    try:
+        with _api() as api:
+            api.join_training_run(run_id)
+        typer.echo(f"Joined {run_id}.")
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("leave")
+def run_leave(run_id: str = typer.Argument(..., help="Training run id (run_...).")) -> None:
+    """Leave a training run, detaching your attached checkpoint repos."""
+    try:
+        with _api() as api:
+            res = api.leave_training_run(run_id)
+        detached = res.get("detached") or []
+        typer.echo(f"Left {run_id}." + (f" Detached: {', '.join(detached)}." if detached else ""))
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("members")
+def run_members(
+    run_id: str = typer.Argument(..., help="Training run id (run_...)."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List the members of a training run."""
+    try:
+        with _api() as api:
+            members = api.training_run_members(run_id)
+        if json_output:
+            _emit_json([member.model_dump() for member in members])
+            return
+        for member in members:
+            typer.echo(f"{member.username or ''}\t{member.role}")
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("remove")
+def run_remove(
+    run_id: str = typer.Argument(..., help="Training run id (run_...)."),
+    username: str = typer.Argument(..., help="Username of the member to remove."),
+) -> None:
+    """Remove a member from a run, detaching their attached repos."""
+    try:
+        with _api() as api:
+            res = api.remove_training_run_member(run_id, username)
+        detached = res.get("detached") or []
+        typer.echo(
+            f"Removed {username}." + (f" Detached: {', '.join(detached)}." if detached else "")
+        )
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("attach")
+def run_attach(
+    run_id: str = typer.Argument(..., help="Training run id (run_...)."),
+    repo_id: str = typer.Argument(..., help="Checkpoint repository (namespace/name)."),
+) -> None:
+    """Attach one of your checkpoint repos to a training run."""
+    try:
+        with _api() as api:
+            api.attach_checkpoint_repo(run_id, repo_id)
+        typer.echo(f"Attached {repo_id} to {run_id}.")
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("detach")
+def run_detach(
+    run_id: str = typer.Argument(..., help="Training run id (run_...)."),
+    repo_id: str = typer.Argument(..., help="Checkpoint repository (namespace/name)."),
+) -> None:
+    """Detach a checkpoint repo from a training run."""
+    try:
+        with _api() as api:
+            api.detach_checkpoint_repo(run_id, repo_id)
+        typer.echo(f"Detached {repo_id} from {run_id}.")
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("archive")
+def run_archive(run_id: str = typer.Argument(..., help="Training run id (run_...).")) -> None:
+    """Archive a training run, blocking joins and uploads."""
+    try:
+        with _api() as api:
+            api.archive_training_run(run_id)
+        typer.echo(f"Archived {run_id}.")
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+@runs_app.command("delete")
+def run_delete(
+    run_id: str = typer.Argument(..., help="Training run id (run_...)."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+) -> None:
+    """Delete a training run; attached repos stay private in their namespaces."""
+    _confirm_destructive(f"Delete training run {run_id}?", yes)
+    try:
+        with _api() as api:
+            res = api.delete_training_run(run_id)
+        detached = res.get("detached") or []
+        typer.echo(
+            f"Deleted {run_id}." + (f" Detached: {', '.join(detached)}." if detached else "")
+        )
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+# ----------------------------------------------------------------------
+# checkpoint
+# ----------------------------------------------------------------------
+@checkpoint_app.command("push")
+def checkpoint_push(
+    local_dir: Path = typer.Argument(..., help="Local directory with this round's artifacts."),
+    run_id: str = typer.Option(..., "--run", help="Training run id (run_...)."),
+    repo: str | None = typer.Option(None, "--repo", help="Checkpoint repo (namespace/name)."),
+    label: str | None = typer.Option(
+        None, "--label", help="Upload label (default: next round-NNNN)."
+    ),
+    kind: str = typer.Option("checkpoint", "--kind", help="Primary artifact kind."),
+    file_kinds: list[str] | None = typer.Option(
+        None, "--file", help="Declare KIND=PATH under LOCAL_DIR (repeatable)."
+    ),
+    metrics_file: str | None = typer.Option(
+        None, "--metrics", help="JSON object file (or - for stdin) for manifest metrics."
+    ),
+    tags: bool = typer.Option(True, "--tags/--no-tags", help="Create the label tag after upload."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Upload one checkpoint round (files + manifests) to a training run."""
+    try:
+        validate_kind(kind)
+        artifacts = _parse_file_kinds(file_kinds)
+        metrics = _read_metrics_option(metrics_file)
+        with _api() as api:
+            upload = api.push_checkpoint(
+                run_id,
+                local_dir=local_dir,
+                repo=repo,
+                label=label,
+                kind=kind,
+                metrics=metrics,
+                artifacts=artifacts,
+                tag=tags,
+            )
+        if json_output:
+            _emit_json(upload.model_dump())
+            return
+        typer.echo(
+            f"Uploaded {upload.label} to {upload.repo_id}"
+            f" ({len(upload.files)} files, kind={upload.kind})."
+        )
+    except (DualStateHubError, FileNotFoundError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@checkpoint_app.command("pull")
+def checkpoint_pull(
+    repo_id: str = typer.Argument(..., help="Checkpoint repository (namespace/name)."),
+    revision: str = typer.Option("main", "--revision", help="Revision or round label."),
+    local_dir: Path | None = typer.Option(
+        None, "--local-dir", help="Download into a plain directory instead of the hub cache."
+    ),
+) -> None:
+    """Download a checkpoint repository revision (for example a round label)."""
+    try:
+        with _api() as api:
+            out = api.download_checkpoint(repo_id, revision=revision, local_dir=local_dir)
+        typer.echo(str(out))
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+@checkpoint_app.command("uploads")
+def checkpoint_uploads(
+    repo_id: str = typer.Argument(..., help="Checkpoint repository (namespace/name)."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List the validated uploads of a checkpoint repository."""
+    try:
+        with _api() as api:
+            uploads = api.list_checkpoint_uploads(repo_id)
+        if json_output:
+            _emit_json([upload.model_dump() for upload in uploads])
+            return
+        for upload in uploads:
+            extra = upload.model_extra or {}
+            typer.echo(
+                f"{upload.label}\t{upload.kind}\tbytes={extra.get('bytes', 0)}"
+                f"\tcreated={upload.created_at or ''}"
+            )
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+# ----------------------------------------------------------------------
 # verify, env, version
 # ----------------------------------------------------------------------
 def _print_verify_summary(result: dict[str, Any], requested_repo: str) -> None:
@@ -936,9 +1297,7 @@ def _print_verify_summary(result: dict[str, Any], requested_repo: str) -> None:
 @app.command("verify")
 def verify_cmd(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
-    repo_type: str = typer.Option(
-        "model", "--repo-type", help="Repository type: model, dataset, or container."
-    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     revision: str | None = typer.Option(None, "--revision", help="Revision to verify."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:

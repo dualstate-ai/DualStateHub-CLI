@@ -87,6 +87,14 @@ class ValidationError(DualStateHubError):
     """Raised on HTTP 422 validation errors."""
 
 
+class TrainingRunNotFound(RepositoryNotFoundError):
+    """Raised when a requested training run does not exist."""
+
+
+class CheckpointManifestError(ValidationError):
+    """Raised when a checkpoint label or upload manifest is refused."""
+
+
 class UnsupportedFeatureError(DualStateHubError):
     """Raised on HTTP 501 when a feature is not supported by the hub."""
 

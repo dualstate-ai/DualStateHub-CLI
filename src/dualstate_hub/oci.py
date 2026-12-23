@@ -54,6 +54,8 @@ def oci_repo_name(repo_id: str, repo_type: str = "model") -> str:
         return f"datasets/{lowered}"
     if repo_type == "container":
         return f"containers/{lowered}"
+    if repo_type == "checkpoint":
+        return f"checkpoints/{lowered}"
     raise ValueError(f"Unsupported repo_type: {repo_type}")
 
 
@@ -165,7 +167,11 @@ class OciClient:
         params: dict[str, str] = {"scope": f"repository:{repo_name}:{actions}"}
 
         if probe.status_code == 401:
-            www_auth = probe.headers.get("www-authenticate", "")
+            www_auth = probe.headers.get("www-authenticate", "").strip()
+            if not www_auth.lower().startswith("bearer"):
+                # A Basic-only registry has no /token exchange; its /v2 plane
+                # accepts the hub token directly as the Bearer credential.
+                return self.http.token if self.http.token is not None else None
             challenge = parse_www_authenticate(www_auth)
             if "realm" in challenge:
                 token_url = challenge["realm"]

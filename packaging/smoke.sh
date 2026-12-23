@@ -145,7 +145,7 @@ esac
 
 # Typer resolves command groups lazily: a missing hidden import fails only
 # when the group is loaded, so every group gets asked for its help.
-for group in "" auth repo download upload search cache orgs verify env version; do
+for group in "" auth repo download upload search cache orgs run checkpoint verify env version; do
   # shellcheck disable=SC2086
   if ! "${clean_env[@]}" "$binary" $group --help >/dev/null 2>"$tmp_home/help.err"; then
     echo "smoke: 'ds_hub $group --help' failed" >&2

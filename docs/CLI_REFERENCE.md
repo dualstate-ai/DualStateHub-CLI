@@ -255,6 +255,63 @@ token (`DS_HUB_ACCOUNT_TOKEN`), not a `dshub_` hub token.
 | `ds_hub orgs create SLUG [--name NAME]` | Create an organization. |
 | `ds_hub orgs members ORG` | List members of an organization. Supports `--json`. |
 
+## `ds_hub run`
+
+Manage training runs. A run groups a base model, datasets, members, and their
+checkpoint repositories. Runs are private to members and the owning namespace; the
+hub stores and relates artifacts and does not run training or orchestrate federated
+learning.
+
+| Command | Meaning |
+| :-- | :-- |
+| `ds_hub run create [--title TEXT] [--mode local\|simulation\|federated] [--framework TEXT] [--base-model NS/NAME[@REV]] [--dataset NS/NAME[@REV]]... [--metadata KEY=VALUE]... [--organization ORG] [--json]` | Create a run in your personal or organization namespace. Dotted metadata keys nest; values parse as JSON when valid. Prints the run id. |
+| `ds_hub run list [--scope mine\|joined\|namespace] [--status active\|archived] [--namespace NS] [--limit N] [--json]` | List runs visible to the authenticated account. |
+| `ds_hub run show RUN_ID [--json]` | Show run details, members, and attached checkpoint repo summaries. |
+| `ds_hub run join RUN_ID` | Join a run as a participant (idempotent). |
+| `ds_hub run leave RUN_ID` | Leave a run; your attached repos are detached and stay private in your namespace. The owner cannot leave. |
+| `ds_hub run members RUN_ID [--json]` | List members and roles. |
+| `ds_hub run remove RUN_ID USERNAME` | Owner/admin: remove a participant and detach their repos from the run. |
+| `ds_hub run attach RUN_ID REPO_ID` | Attach one of your checkpoint repos (`namespace/name`) to the run. |
+| `ds_hub run detach RUN_ID REPO_ID` | Detach a checkpoint repo from the run without deleting it. |
+| `ds_hub run archive RUN_ID` | Archive the run; joins, attachments, and uploads are refused. |
+| `ds_hub run delete RUN_ID [--yes]` | Delete the run; attached repos are detached and kept private in their namespaces. |
+
+## `ds_hub checkpoint`
+
+Push, pull, and list training checkpoint uploads. A checkpoint repository is attached
+to one training run, defaults to private, and is never indexed in public search.
+Uploads go through the API/OCI plane; raw `git push` is refused. Upload individual
+files — do not tar checkpoint bundles (archive layers stay OCI-only and cannot satisfy
+the per-upload manifest).
+
+### `ds_hub checkpoint push LOCAL_DIR --run RUN_ID`
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--run RUN_ID` | Training run to attach/push to (required). The caller is auto-joined if needed. |
+| `--repo NS/NAME` | Checkpoint repository; created/attached if missing (default: `<run-tail>-<username>` under your namespace). |
+| `--label LABEL` | Upload label matching `^[a-z0-9][a-z0-9._-]{0,63}$` (`main` is reserved). Default: next `round-NNNN` from existing uploads. Labels are immutable and never reused. |
+| `--kind KIND` | Primary artifact kind: `checkpoint`, `config`, `metric`, `log`, or `diagram` (default `checkpoint`). |
+| `--file KIND=PATH` | Declare a file under `LOCAL_DIR` with an explicit kind (repeatable). Without `--file`, files under `LOCAL_DIR` are collected with kind inference from their extension. |
+| `--metrics FILE\|-` | JSON object (or `-` for stdin) copied into the upload manifest metrics. |
+| `--tags/--no-tags` | Create the label tag after upload (default on; the OCI push normally creates it). |
+| `--json` | Emit the upload summary as JSON. |
+
+The command writes a root `run.json` and `<label>/manifest.json` (sha256 and byte
+length per file), uploads through the chunked OCI plane at `revision=<label>`, and
+prints the label, repository, and file count. Web-active files (`.html`, `.js`,
+`.svg`, …) are refused; diagrams are PNG/PDF.
+
+### `ds_hub checkpoint pull REPO_ID [--revision REV] [--local-dir DIR]`
+
+Download a checkpoint revision or round label (`--revision round-0001`). Defaults to
+`main` and the hub cache.
+
+### `ds_hub checkpoint uploads REPO_ID [--json]`
+
+List the validated uploads recorded for a checkpoint repository (label, kind, bytes,
+creation time). Checkpoints are not in `ds_hub search`.
+
 ## `ds_hub verify`
 
 Read supply chain evidence for a repository: scan status and attestation state. This

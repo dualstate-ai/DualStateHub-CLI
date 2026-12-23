@@ -63,6 +63,7 @@ _TYPE_DIR_PREFIX = {
     "model": "models",
     "dataset": "datasets",
     "container": "containers",
+    "checkpoint": "checkpoints",
 }
 _PREFIX_TO_TYPE = {v: k for k, v in _TYPE_DIR_PREFIX.items()}
 

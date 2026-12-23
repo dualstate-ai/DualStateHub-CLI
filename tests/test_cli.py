@@ -160,6 +160,12 @@ class _StubApi:
         self._record("list_containers", **kwargs)
         return [RepoInfo(id="ns/c1", downloads=5, private=False)]
 
+    def list_checkpoints(self, **kwargs: object):
+        from dualstate_hub.models import RepoInfo
+
+        self._record("list_checkpoints", **kwargs)
+        return [RepoInfo(id="ns/ckpt", downloads=1, private=True)]
+
     def semantic_search(self, query: str, **kwargs: object) -> list[dict]:
         self._record("semantic_search", query, **kwargs)
         return [{"id": "ns/m1", "downloads": 10, "private": False, "score": 0.83}]
@@ -181,6 +187,107 @@ class _StubApi:
         if self.verify_payload is not None:
             return self.verify_payload
         return {"repo_id": repo_id, "attested": True}
+
+    def create_training_run(self, **kwargs: object):
+        from dualstate_hub.models import TrainingRun
+
+        self._record("create_training_run", **kwargs)
+        return TrainingRun(id="run_01jf4t9k3m8x2cqa5v7b6n0d2e", namespace="alice", title="FL")
+
+    def list_training_runs(self, **kwargs: object):
+        from dualstate_hub.models import TrainingRun
+
+        self._record("list_training_runs", **kwargs)
+        return [
+            TrainingRun(
+                id="run_01jf4t9k3m8x2cqa5v7b6n0d2e",
+                namespace="alice",
+                title="FL",
+                mode="simulation",
+                status="active",
+            )
+        ]
+
+    def get_training_run(self, run_id: str):
+        from dualstate_hub.models import TrainingRun, TrainingRunMember, TrainingRunRepo
+
+        self._record("get_training_run", run_id)
+        return TrainingRun(
+            id=run_id,
+            namespace="alice",
+            owner="alice",
+            title="FL",
+            baseModel={"namespace": "dualstate-ai", "name": "smollm2-135m", "revision": "main"},
+            members=[TrainingRunMember(username="alice", role="owner")],
+            repos=[TrainingRunRepo(namespace="alice", name="ckpt", latestLabel="round-0001")],
+        )
+
+    def archive_training_run(self, run_id: str):
+        from dualstate_hub.models import TrainingRun
+
+        self._record("archive_training_run", run_id)
+        return TrainingRun(id=run_id, namespace="alice", status="archived")
+
+    def delete_training_run(self, run_id: str) -> dict:
+        self._record("delete_training_run", run_id)
+        return {"detached": ["alice/ckpt"]}
+
+    def join_training_run(self, run_id: str):
+        from dualstate_hub.models import TrainingRun
+
+        self._record("join_training_run", run_id)
+        return TrainingRun(id=run_id, namespace="alice")
+
+    def leave_training_run(self, run_id: str) -> dict:
+        self._record("leave_training_run", run_id)
+        return {"detached": ["alice/ckpt"]}
+
+    def training_run_members(self, run_id: str):
+        from dualstate_hub.models import TrainingRunMember
+
+        self._record("training_run_members", run_id)
+        return [TrainingRunMember(username="bob", role="participant")]
+
+    def remove_training_run_member(self, run_id: str, username: str) -> dict:
+        self._record("remove_training_run_member", run_id, username)
+        return {"removed": username, "detached": []}
+
+    def attach_checkpoint_repo(self, run_id: str, repo_id: str) -> dict:
+        self._record("attach_checkpoint_repo", run_id, repo_id)
+        return {"namespace": "alice", "name": "ckpt"}
+
+    def detach_checkpoint_repo(self, run_id: str, repo_id: str) -> dict:
+        self._record("detach_checkpoint_repo", run_id, repo_id)
+        return {"detached": repo_id}
+
+    def push_checkpoint(self, run_id: str, **kwargs: object):
+        from dualstate_hub.models import CheckpointFile, CheckpointUpload
+
+        self._record("push_checkpoint", run_id, **kwargs)
+        return CheckpointUpload(
+            repo_id=str(kwargs.get("repo") or "alice/ckpt"),
+            label=str(kwargs.get("label") or "round-0001"),
+            kind=str(kwargs.get("kind") or "checkpoint"),
+            files=[CheckpointFile(path="round-0001/a.bin", kind="checkpoint")],
+        )
+
+    def download_checkpoint(self, repo_id: str, **kwargs: object) -> Path:
+        self._record("download_checkpoint", repo_id, **kwargs)
+        return Path("/tmp/fake-checkpoint")
+
+    def list_checkpoint_uploads(self, repo_id: str, **kwargs: object):
+        from dualstate_hub.models import CheckpointUpload
+
+        self._record("list_checkpoint_uploads", repo_id, **kwargs)
+        return [
+            CheckpointUpload(
+                repo_id=repo_id,
+                label="round-0001",
+                kind="checkpoint",
+                created_at="2026-12-22T10:00:00Z",
+                bytes=1024,
+            )
+        ]
 
 
 def test_cli_auth_commands(monkeypatch) -> None:
@@ -237,6 +344,130 @@ def test_cli_repo_commands(monkeypatch) -> None:
 
     res_del = runner.invoke(app, ["repo", "delete", "ns/demo", "--yes"])
     assert res_del.exit_code == 0
+
+    res_ckpt = runner.invoke(app, ["repo", "create", "ns/ckpt", "--repo-type", "checkpoint"])
+    assert res_ckpt.exit_code == 0
+    assert stub.calls[-1][0] == "create_repo"
+    assert stub.calls[-1][2]["repo_type"] == "checkpoint"
+
+    help_text = _plain(runner.invoke(app, ["repo", "create", "--help"]).stdout)
+    assert "checkpoint" in help_text
+
+
+def test_cli_run_and_checkpoint_commands(monkeypatch, tmp_path: Path) -> None:
+    stub = _StubApi()
+    monkeypatch.setattr("dualstate_hub.cli._api", lambda **kw: stub)
+
+    res_create = runner.invoke(
+        app,
+        [
+            "run",
+            "create",
+            "--title",
+            "FL",
+            "--mode",
+            "simulation",
+            "--framework",
+            "flower",
+            "--base-model",
+            "dualstate-ai/smollm2-135m@main",
+            "--dataset",
+            "dualstate-ai/flower-tune",
+            "--metadata",
+            "rounds=20",
+            "--metadata",
+            "flower.fraction_fit=0.2",
+        ],
+    )
+    assert res_create.exit_code == 0
+    assert "run_01jf4t9k3m8x2cqa5v7b6n0d2e" in res_create.stdout
+    call = stub.calls[-1]
+    assert call[0] == "create_training_run"
+    assert call[2]["base_model"].namespace == "dualstate-ai"
+    assert call[2]["base_model"].revision == "main"
+    assert call[2]["datasets"][0].name == "flower-tune"
+    assert call[2]["metadata"] == {"rounds": 20, "flower": {"fraction_fit": 0.2}}
+
+    res_create_json = runner.invoke(app, ["run", "create", "--json"])
+    assert res_create_json.exit_code == 0
+    assert json.loads(res_create_json.stdout)["id"] == "run_01jf4t9k3m8x2cqa5v7b6n0d2e"
+
+    res_list = runner.invoke(app, ["run", "list", "--scope", "mine", "--json"])
+    assert res_list.exit_code == 0
+    assert json.loads(res_list.stdout)[0]["status"] == "active"
+    assert stub.calls[-1][2]["scope"] == "mine"
+
+    res_show = runner.invoke(app, ["run", "show", "run_x"])
+    assert res_show.exit_code == 0
+    assert "member: alice\towner" in res_show.stdout
+    assert "repo: alice/ckpt" in res_show.stdout
+
+    res_members = runner.invoke(app, ["run", "members", "run_x", "--json"])
+    assert res_members.exit_code == 0
+    assert json.loads(res_members.stdout)[0]["username"] == "bob"
+
+    for command in (["join", "run_x"], ["leave", "run_x"], ["archive", "run_x"]):
+        res = runner.invoke(app, ["run", *command])
+        assert res.exit_code == 0
+    res_remove = runner.invoke(app, ["run", "remove", "run_x", "bob"])
+    assert res_remove.exit_code == 0
+    res_attach = runner.invoke(app, ["run", "attach", "run_x", "alice/ckpt"])
+    assert res_attach.exit_code == 0
+    res_detach = runner.invoke(app, ["run", "detach", "run_x", "alice/ckpt"])
+    assert res_detach.exit_code == 0
+    res_delete = runner.invoke(app, ["run", "delete", "run_x", "--yes"])
+    assert res_delete.exit_code == 0
+    assert "Detached: alice/ckpt." in res_delete.stdout
+
+    round_dir = tmp_path / "round"
+    round_dir.mkdir()
+    (round_dir / "adapter.safetensors").write_bytes(b"weights")
+    metrics_path = tmp_path / "metrics.json"
+    metrics_path.write_text('{"loss": 0.5}', encoding="utf-8")
+    res_push = runner.invoke(
+        app,
+        [
+            "checkpoint",
+            "push",
+            str(round_dir),
+            "--run",
+            "run_x",
+            "--repo",
+            "alice/ckpt",
+            "--label",
+            "round-0003",
+            "--file",
+            "checkpoint=adapter.safetensors",
+            "--metrics",
+            str(metrics_path),
+            "--json",
+        ],
+    )
+    assert res_push.exit_code == 0
+    payload = json.loads(res_push.stdout)
+    assert payload["label"] == "round-0003"
+    push_call = stub.calls[-1]
+    assert push_call[0] == "push_checkpoint"
+    assert push_call[2]["artifacts"] == {"adapter.safetensors": "checkpoint"}
+    assert push_call[2]["metrics"] == {"loss": 0.5}
+
+    res_pull = runner.invoke(app, ["checkpoint", "pull", "alice/ckpt", "--revision", "round-0001"])
+    assert res_pull.exit_code == 0
+    assert stub.calls[-1][0] == "download_checkpoint"
+    assert stub.calls[-1][2]["revision"] == "round-0001"
+
+    res_uploads = runner.invoke(app, ["checkpoint", "uploads", "alice/ckpt"])
+    assert res_uploads.exit_code == 0
+    assert "round-0001" in res_uploads.stdout
+
+    uploads_json = runner.invoke(app, ["checkpoint", "uploads", "alice/ckpt", "--json"])
+    assert uploads_json.exit_code == 0
+    assert json.loads(uploads_json.stdout)[0]["label"] == "round-0001"
+
+    help_run = _plain(runner.invoke(app, ["run", "--help"]).stdout)
+    help_ckpt = _plain(runner.invoke(app, ["checkpoint", "--help"]).stdout)
+    assert "attach" in help_run
+    assert "push" in help_ckpt
 
 
 def test_cli_download_and_upload_commands(monkeypatch, tmp_path: Path) -> None:

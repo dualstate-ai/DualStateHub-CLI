@@ -2,9 +2,12 @@
 
 `dualstate-hub` is the Python library (`dualstate_hub`) and command line tool
 (`ds_hub`) for DualState Hub, a service for publishing and sharing machine learning
-models, datasets, and container images. Search, download, and upload repositories
-from Python or the terminal: large files transfer in chunks that resume if a
-connection drops, and every file is verified by content digest before it is used.
+models, datasets, container images, and training checkpoints. Search, download,
+and upload repositories from Python or the terminal: large files transfer in chunks
+that resume if a connection drops, and every file is verified by content digest
+before it is used. Training runs group a base model, datasets, participants, and
+their checkpoint uploads; the hub stores and relates those artifacts and does not
+run training or orchestrate federated learning.
 
 DualState Hub™ is a trade mark. Hugging Face is a trade mark of Hugging Face, Inc.
 `dualstate-hub` is an independent project and is not affiliated with or endorsed by
@@ -138,8 +141,26 @@ ds_hub repo files namespace/model-name --recursive
 ```
 
 Files transfer concurrently as one commit; files already present under the same
-digest are skipped. Add `--repo-type dataset` or `--repo-type container` for the
-other repository types.
+digest are skipped. Add `--repo-type dataset`, `--repo-type container`, or
+`--repo-type checkpoint` for the other repository types.
+
+Training runs group participants and their checkpoint repositories. Each
+participant pushes a round directory (weights, configs, metrics, logs, diagrams)
+into their own namespace; the run members can then read every attached repository:
+
+```bash
+ds_hub run create --title "SmolLM2 FL" --mode simulation --framework flower \
+  --base-model dualstate-ai/smollm2-135m --dataset dualstate-ai/flower-tune
+ds_hub run join <run-id>
+ds_hub checkpoint push ./round-0001 --run <run-id> --repo <your-namespace>/fl-smollm2-p0 \
+  --label round-0001 --metrics ./round-0001/metrics.json
+ds_hub checkpoint uploads <your-namespace>/fl-smollm2-p0
+```
+
+Checkpoint repositories are uploaded through the API or OCI bridge (raw `git push`
+is refused), use append-only `<label>/` upload directories with immutable round
+snapshots, and are never indexed in public search or showcased. Pull a specific
+round with `ds_hub checkpoint pull <namespace>/<name> --revision round-0001`.
 
 ### 5. Check supply chain evidence
 
@@ -171,6 +192,20 @@ with DualStateApi() as api:
         delete_patterns="*",
         max_workers=8,
     )
+
+# Training runs and checkpoint rounds (or use the trainer callback)
+with DualStateApi() as api:
+    run = api.create_training_run(title="SmolLM2 FL", mode="simulation", framework="flower")
+    api.join_training_run(run.id)
+    upload = api.push_checkpoint(
+        run.id,
+        local_dir=".",
+        repo="namespace/fl-smollm2-p0",
+        label="round-0001",
+        artifacts={"out/adapter_model.safetensors": "checkpoint", "out/metrics.json": "metric"},
+        metrics={"loss": 1.23},
+    )
+    print(upload.label, [f.path for f in upload.files])
 ```
 
 The task-oriented cookbook, including pagination, semantic search, cache management,
@@ -201,6 +236,15 @@ ds_hub cache scan-cache
 ds_hub cache delete-cache --dry-run
 ds_hub verify namespace/model-name --json
 ds_hub env
+
+# Training runs and checkpoints
+ds_hub run create --title "SmolLM2 FL" --mode simulation --framework flower
+ds_hub run list --scope mine
+ds_hub run show <run-id>
+ds_hub run join <run-id>
+ds_hub checkpoint push ./round-0001 --run <run-id> --label round-0001
+ds_hub checkpoint pull namespace/fl-smollm2-p0 --revision round-0001
+ds_hub checkpoint uploads namespace/fl-smollm2-p0
 ```
 
 Every command, flag, `--json` contract, environment variable, and exit code is
@@ -255,3 +299,8 @@ distribute the work, while Anthropic, PBC and its affiliates are excluded partie
 and all rights are reserved against them. See the
 [LICENSE](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/LICENSE) file
 included with this distribution.
+
+The project moved from Apache-2.0 to MITNC-1.0 in release 0.2.1 because Anthropic
+restricts AI/ML pretraining and research use. MITNC-1.0 excludes Anthropic, PBC and
+its affiliates and reserves all rights against them. The maintainer intends to
+return the project to Apache-2.0 if and when those restrictions are lifted.
