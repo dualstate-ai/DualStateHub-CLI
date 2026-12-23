@@ -265,6 +265,21 @@ def test_checkpoint_oci_upload_and_snapshot_download(tmp_path: Path) -> None:
     assert (snap_path / "metrics.json").read_text(encoding="utf-8") == '{"loss": 1.25}'
 
 
+def test_basic_only_oci_challenge_uses_hub_token() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/v2/":
+            return httpx.Response(401, headers={"WWW-Authenticate": 'Basic realm="registry"'})
+        return httpx.Response(404)
+
+    api = DualStateApi(token="dshub_test", transport=httpx.MockTransport(handler))
+    bearer = api.oci.get_bearer_token("checkpoints/ns/ckpt", actions="pull,push")
+    assert bearer == "dshub_test"
+    assert seen == ["/v2/"]
+
+
 def test_ds_hub_download_resolve_redirect(tmp_path: Path) -> None:
     content = b"single-file-lfs-content"
 
