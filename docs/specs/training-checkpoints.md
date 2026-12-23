@@ -132,16 +132,21 @@ The package imports no training library at module load. Install
   `transformers.TrainerCallback` subclass instance.
 - Hooks: `on_train_begin` captures training args and model config; `on_log`
   buffers finite scalar entries keyed by step/epoch; `on_evaluate`/`on_epoch_end`
-  flush at round boundaries; `on_save` records the saved checkpoint directory;
-  `on_train_end` uploads the final round. Repeated `fit()` starts a new label.
+  flush at round boundaries; `on_save` records the saved checkpoint directory and
+  uploads immediately when `upload_on_save=True` (the default); `on_train_end`
+  uploads the final round. Repeated `fit()` starts a new label.
 - Provider bridges: `WandbMetricsSource` and `TrackioMetricsSource` read an
   already-configured provider's finalized history/summary; they never register a
   `report_to` backend or patch transformers/trl. Detection uses
   `trainer.args.report_to` plus `sys.modules` only.
 - End-of-run metrics archive uploaded with each round: `history.csv` (metric),
   `summary.json` (metric), `config.json` (config), optional `system.jsonl` (log)
-  and `train.log` (log). The hub stores these files; rendering graphs from them
-  later is a server-side feature outside 0.3.0.
+  and `train.log` (log). Secret-like keys in `config.json` are recursively replaced
+  with `<REDACTED>`, and `system.jsonl` is emitted only when at least one row
+  carries a resource metric. The hub stores these files; rendering graphs from them
+  later is a server-side feature outside 0.3.1.
 - Failures are logged and collected on `callback.errors` without aborting the
   training loop unless `fail_on_error=True`. `background=True` submits uploads on
   a worker thread; `callback.wait()` joins pending uploads.
+- Manual training loops call `push_checkpoint` at each round boundary with a fresh
+  label; see `docs/PYTHON_SDK_GUIDE.md` for the recipe.

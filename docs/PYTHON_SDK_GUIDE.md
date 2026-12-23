@@ -222,21 +222,57 @@ trainer.train()
 The callback reads what the trainer logs (`on_log`) and, when `report_to` already
 names `wandb` or `trackio`, merges the provider's finalized history through
 `WandbMetricsSource` / `TrackioMetricsSource`. It never registers itself as a
-`report_to` backend or patches trainer internals. At each round flush (every N steps,
-every N rounds, or at `on_train_end`) it uploads the saved checkpoint plus an
-end-of-run metrics archive:
+`report_to` backend or patches trainer internals. At each round flush (each save
+when `upload_on_save=True`, every N steps, every N rounds, or at `on_train_end`) it
+uploads the saved checkpoint plus an end-of-run metrics archive:
 
 | File | Kind | Contents |
 | :-- | :-- | :-- |
 | `history.csv` | `metric` | One row per logged step: step, epoch, and every scalar the trainer/provider emitted. |
 | `summary.json` | `metric` | Last/min/max per key, final values, total steps, runtime. |
-| `config.json` | `config` | Merged `TrainingArguments`, model config, framework version pins, datasets. |
-| `system.jsonl` | `log` | Optional GPU/CPU/VRAM/temperature samples when the trainer logged them. |
+| `config.json` | `config` | Merged `TrainingArguments`, model config, framework version pins, datasets, with secret-like keys recursively replaced by `<REDACTED>`. |
+| `system.jsonl` | `log` | Optional GPU/CPU/VRAM/temperature samples, written only when at least one row carries a resource metric. |
 | `train.log` | `log` | Optional trainer log tail when included as an artifact. |
 
 Failures are logged and collected on `callback.errors` without aborting training
 unless `fail_on_error=True`; `background=True` submits uploads on a worker thread.
 Repeated `fit()` calls start a new round each time.
+
+### Manual training loops
+
+For a hand-written loop or another framework, call `push_checkpoint` at each round
+boundary yourself. It writes the manifests, attaches the repository, uploads through
+the chunked OCI plane, and creates the immutable round label.
+
+```python
+from pathlib import Path
+
+with DualStateApi() as api:
+    run = api.get_training_run(run_id)
+    for epoch in range(start_epoch, epochs):
+        train_one_epoch(model, loader, optimizer, epoch)
+        round_dir = Path(f"./rounds/round-{epoch:04d}")
+        save_checkpoint(model, optimizer, round_dir)
+        (round_dir / "metrics.json").write_text(
+            json.dumps({"loss": last_loss, "epoch": epoch}), encoding="utf-8"
+        )
+        api.push_checkpoint(
+            run.id,
+            local_dir=round_dir,
+            repo="alice/fl-smollm2-p0",
+            label=f"round-{epoch:04d}",
+            artifacts={
+                "adapter_model.safetensors": "checkpoint",
+                "optimizer.pt": "checkpoint",
+                "metrics.json": "metric",
+            },
+            metrics={"loss": last_loss, "epoch": epoch},
+        )
+```
+
+Use a fresh label for every round; existing labels are immutable and never reused.
+The local directory does not need `run.json` or a manifest in advance, since
+`push_checkpoint` builds them from the run and files it finds.
 
 ## Inspect files and revisions
 

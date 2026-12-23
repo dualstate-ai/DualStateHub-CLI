@@ -23,6 +23,7 @@ from dualstate_hub.errors import DualStateHubError
 from dualstate_hub.training._archive import (
     build_metrics_files,
     merge_history,
+    redact_secrets,
     scalars_from_logs,
 )
 from dualstate_hub.training._providers import (
@@ -229,7 +230,7 @@ class _CheckpointCallbackMixin:
         datasets = self._metadata.get("datasets")
         if datasets is not None:
             config["datasets"] = datasets
-        return config
+        return {key: redact_secrets(value) for key, value in config.items()}
 
     def _flush(self, reason: str) -> None:
         try:
@@ -415,6 +416,8 @@ class _CheckpointCallbackMixin:
             step = getattr(state, "global_step", None)
             candidate = Path(str(output_dir)) / f"checkpoint-{step}"
             self._save_dir = candidate if candidate.is_dir() else Path(str(output_dir))
+        if self.upload_on_save and self._save_dir is not None:
+            self._flush("save")
         return control
 
     def on_train_end(self, args: Any, state: Any, control: Any, **kwargs: Any) -> Any:

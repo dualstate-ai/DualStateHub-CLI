@@ -23,6 +23,7 @@ from dualstate_hub.training._archive import (
     build_metrics_files,
     build_summary,
     merge_history,
+    redact_secrets,
     render_history_csv,
     system_rows,
 )
@@ -96,11 +97,18 @@ def test_metrics_archive_files_and_merge() -> None:
     assert summary["last"]["loss"] == 0.9
     assert summary["final"] == {"loss": 0.9}
 
+    assert system_rows([{"step": 1, "epoch": 1.0, "loss": 0.5}]) == []
     resource_rows = system_rows(
-        [{"step": 1, "loss": 1.0, "cuda_memory": 512, "cpu_usage": 0.5}, {"step": 2, "loss": 0.8}]
+        [
+            {"step": 1, "epoch": 0.5, "loss": 1.0, "cuda_memory": 512, "cpu_usage": 0.5},
+            {"step": 2, "epoch": 1.0, "loss": 0.8},
+        ]
     )
-    assert resource_rows and resource_rows[0]["step"] == 1
+    assert len(resource_rows) == 1
+    assert resource_rows[0]["step"] == 1
+    assert resource_rows[0]["epoch"] == 0.5
     assert "cuda_memory" in resource_rows[0]
+    assert "loss" not in resource_rows[0]
 
     files = build_metrics_files(
         rows,
@@ -112,8 +120,35 @@ def test_metrics_archive_files_and_merge() -> None:
     assert files["history.csv"][0] == "metric"
     assert files["summary.json"][0] == "metric"
     assert files["config.json"][0] == "config"
-    assert files["system.jsonl"][0] == "log"
+    assert "system.jsonl" not in files
     assert files["train.log"][0] == "log"
+
+    resource_files = build_metrics_files(resource_rows)
+    assert resource_files["system.jsonl"][0] == "log"
+
+
+def test_redact_secrets_recursively_masks_credentials() -> None:
+    payload = {
+        "training_args": {
+            "hub_token": "not-a-real-token",
+            "api_key": "not-a-real-key",
+            "password": "not-a-real-password",
+            "max_new_tokens": 128,
+            "eos_token": "</s>",
+            "nested": {"access_token": "not-a-real-access-token", "lr": 1e-3},
+        },
+        "run_metadata": [{"client_secret": "not-a-real-secret"}],
+    }
+    redacted = redact_secrets(payload)
+    args = redacted["training_args"]
+    assert args["hub_token"] == "<REDACTED>"
+    assert args["api_key"] == "<REDACTED>"
+    assert args["password"] == "<REDACTED>"
+    assert args["nested"]["access_token"] == "<REDACTED>"
+    assert args["nested"]["lr"] == 1e-3
+    assert args["max_new_tokens"] == 128
+    assert args["eos_token"] == "</s>"
+    assert redacted["run_metadata"][0]["client_secret"] == "<REDACTED>"
 
 
 def test_provider_bridges_read_duck_typed_handles() -> None:
@@ -162,6 +197,7 @@ def test_callback_lifecycle_writes_archive_and_pushes(tmp_path: Path) -> None:
         api,
         run_id="run_x",
         repo="alice/ckpt",
+        upload_on_save=False,
         metrics_source=_StubSource(),
         artifacts={"diagram": tmp_path / "loss.png"},
     )
@@ -200,6 +236,65 @@ def test_callback_lifecycle_writes_archive_and_pushes(tmp_path: Path) -> None:
     assert config["versions"]["transformers"]
     assert snapshot["metrics"]["loss"] == 1.8
     assert snapshot["metrics"]["reward"] == 0.2
+
+
+def test_callback_redacts_secrets_in_uploaded_config(tmp_path: Path) -> None:
+    api = _RecordingApi()
+    args = SimpleNamespace(
+        output_dir=str(tmp_path),
+        report_to="none",
+        to_dict=lambda: {
+            "hub_token": "not-a-real-token",
+            "api_key": "not-a-real-key",
+            "nested": {"password": "not-a-real-password", "max_new_tokens": 128},
+        },
+    )
+    callback = DualStateCheckpointCallback(
+        api,
+        run_id="run_x",
+        repo="alice/ckpt",
+        metadata={"access_token": "not-a-real-access-token"},
+    )
+    callback.on_train_begin(args, _state(), None)
+    callback.on_log(args, _state(1), None, logs={"loss": 1.0})
+    callback.on_train_end(args, _state(1), None)
+    config_text = api.pushes[0][1]["contents"]["config.json"]
+    assert "not-a-real" not in config_text
+    config = json.loads(config_text)
+    assert config["training_args"]["hub_token"] == "<REDACTED>"
+    assert config["training_args"]["api_key"] == "<REDACTED>"
+    assert config["training_args"]["nested"]["password"] == "<REDACTED>"
+    assert config["training_args"]["nested"]["max_new_tokens"] == 128
+    assert config["run_metadata"]["access_token"] == "<REDACTED>"
+
+
+def test_callback_uploads_on_save_only_when_enabled(tmp_path: Path) -> None:
+    api = _RecordingApi()
+    save_dir = tmp_path / "checkpoint-2"
+    save_dir.mkdir()
+    (save_dir / "weights.bin").write_bytes(b"weights")
+    args = SimpleNamespace(output_dir=str(tmp_path), report_to="none")
+
+    callback = DualStateCheckpointCallback(api, run_id="run_x", repo="alice/ckpt")
+    callback.on_train_begin(args, _state(), None)
+    callback.on_log(args, _state(2), None, logs={"loss": 1.0})
+    callback.on_save(args, _state(2), None)
+    assert len(api.pushes) == 1
+    assert "saved/weights.bin" in api.pushes[0][1]["files"]
+    callback.on_train_end(args, _state(2), None)
+    assert len(api.pushes) == 2
+
+    disabled_api = _RecordingApi()
+    disabled = DualStateCheckpointCallback(
+        disabled_api, run_id="run_x", repo="alice/ckpt", upload_on_save=False
+    )
+    disabled.on_train_begin(args, _state(), None)
+    disabled.on_log(args, _state(2), None, logs={"loss": 1.0})
+    disabled.on_save(args, _state(2), None)
+    assert disabled_api.pushes == []
+    disabled.on_train_end(args, _state(2), None)
+    assert len(disabled_api.pushes) == 1
+    assert "saved/weights.bin" in disabled_api.pushes[0][1]["files"]
 
 
 def test_callback_generates_upload_dir_and_cleans_up(tmp_path: Path) -> None:
