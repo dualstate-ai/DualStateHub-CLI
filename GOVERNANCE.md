@@ -15,6 +15,11 @@ DualState Hub registry, maintained under the `dualstate-ai` organization.
   project, including its notice and flow-down condition.
 - **DCO 1.1:** All commits must include a `Signed-off-by:` trailer certifying the
   [Developer Certificate of Origin 1.1](https://developercertificate.org/).
+- **License rationale and return to Apache-2.0:** The project moved from Apache-2.0
+  to MITNC-1.0 in release 0.2.1 because Anthropic restricts AI/ML pretraining and
+  research use. MITNC-1.0 excludes Anthropic, PBC and its affiliates and reserves all
+  rights against them. The maintainer intends to return the project to Apache-2.0 if
+  and when those restrictions are lifted.
 
 ## 2. Core Independence Commitments
 

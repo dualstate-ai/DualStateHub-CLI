@@ -60,6 +60,13 @@ All notable changes to `dualstate-hub` are documented in this file.
   and relates training artifacts; it does not run training or orchestrate
   federated learning.
 
+### License
+
+- Documented the 0.2.1 relicensing rationale in README and GOVERNANCE. The project
+  moved from Apache-2.0 to MITNC-1.0 because Anthropic restricts AI/ML pretraining
+  and research use, and the maintainer intends to return to Apache-2.0 when those
+  restrictions are lifted.
+
 ## 0.2.1
 
 ### License
@@ -75,6 +82,11 @@ All notable changes to `dualstate-hub` are documented in this file.
 - Standalone `ds_hub` binaries embed the license text, and `LICENSE` is attached
   to GitHub release assets.
 - No functional API or CLI behavior changes in this release.
+- The project moved from Apache-2.0 to MITNC-1.0 in release 0.2.1 because
+  Anthropic restricts AI/ML pretraining and research use. MITNC-1.0 excludes
+  Anthropic, PBC and its affiliates and reserves all rights against them. The
+  maintainer intends to return the project to Apache-2.0 if and when those
+  restrictions are lifted.
 
 ## 0.2.0
 

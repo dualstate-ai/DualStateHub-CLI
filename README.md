@@ -299,3 +299,8 @@ distribute the work, while Anthropic, PBC and its affiliates are excluded partie
 and all rights are reserved against them. See the
 [LICENSE](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/LICENSE) file
 included with this distribution.
+
+The project moved from Apache-2.0 to MITNC-1.0 in release 0.2.1 because Anthropic
+restricts AI/ML pretraining and research use. MITNC-1.0 excludes Anthropic, PBC and
+its affiliates and reserves all rights against them. The maintainer intends to
+return the project to Apache-2.0 if and when those restrictions are lifted.
