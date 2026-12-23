@@ -9,7 +9,7 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, BinaryIO, cast
@@ -17,6 +17,7 @@ from typing import Any, BinaryIO, cast
 import httpx
 from tqdm import tqdm
 
+from dualstate_hub._version import __version__
 from dualstate_hub.auth import delete_token, get_token, save_token
 from dualstate_hub.cache import (
     blob_path_for_oid,
@@ -28,16 +29,35 @@ from dualstate_hub.cache import (
     safe_join,
     write_ref,
 )
+from dualstate_hub.checkpoint import (
+    collect_checkpoint_files,
+    next_round_label,
+    stage_checkpoint_upload,
+    validate_kind,
+    validate_label,
+)
 from dualstate_hub.config import HubConfig, load_config
 from dualstate_hub.errors import (
+    CheckpointManifestError,
+    ConflictError,
     DualStateHubError,
     EntryNotFoundError,
     OfflineError,
     RepositoryNotFoundError,
+    TrainingRunNotFound,
+    ValidationError,
     raise_for_status,
 )
 from dualstate_hub.http import HttpClient, _backoff_delay, _is_transient_error
-from dualstate_hub.models import RepoFile, RepoInfo, RepoRefs
+from dualstate_hub.models import (
+    CheckpointUpload,
+    RepoFile,
+    RepoInfo,
+    RepoRef,
+    RepoRefs,
+    TrainingRun,
+    TrainingRunMember,
+)
 from dualstate_hub.oci import (
     OciClient,
     _verify_content_range,
@@ -49,6 +69,7 @@ _REPO_TYPE_PLURAL = {
     "model": "models",
     "dataset": "datasets",
     "container": "containers",
+    "checkpoint": "checkpoints",
 }
 
 
@@ -66,6 +87,12 @@ def _split_repo_id(repo_id: str) -> tuple[str | None, str]:
         org, name = cleaned.split("/", 1)
         return org, name
     return None, cleaned
+
+
+def _translate_run_not_found(exc: RepositoryNotFoundError) -> RepositoryNotFoundError:
+    if isinstance(exc, TrainingRunNotFound) or "training run" in str(exc).lower():
+        return TrainingRunNotFound(str(exc), status_code=exc.status_code, response=exc.response)
+    return exc
 
 
 def _matches_patterns(
@@ -180,8 +207,11 @@ class DualStateApi:
         repo_type: str = "model",
         private: bool | None = None,
         exist_ok: bool = False,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
-        """Create a model, dataset, or container repository."""
+        """Create a model, dataset, container, or checkpoint repository."""
+        if run_id is not None and repo_type != "checkpoint":
+            raise ValueError("run_id is only valid for checkpoint repositories")
         organization, name = _split_repo_id(repo_id)
         payload: dict[str, Any] = {
             "type": repo_type,
@@ -192,12 +222,31 @@ class DualStateApi:
             payload["organization"] = organization
         if private is not None:
             payload["private"] = private
+        if run_id is not None:
+            payload["run_id"] = run_id
         resp = self.http.request(
             "POST",
             f"{self.config.endpoint}/api/repos/create",
             json=payload,
         )
         return cast(dict[str, Any], resp.json())
+
+    def create_checkpoint_repo(
+        self,
+        repo_id: str,
+        *,
+        run_id: str,
+        private: bool | None = True,
+        exist_ok: bool = False,
+    ) -> dict[str, Any]:
+        """Create (or adopt with ``exist_ok``) a checkpoint repo attached to a run."""
+        return self.create_repo(
+            repo_id,
+            repo_type="checkpoint",
+            private=private,
+            exist_ok=exist_ok,
+            run_id=run_id,
+        )
 
     def delete_repo(
         self,
@@ -550,6 +599,67 @@ class DualStateApi:
         """Iterate container repositories across all pages."""
         return self._iter_repos(
             "container",
+            search=search,
+            author=author,
+            filter=filter,
+            sort=sort,
+            direction=direction,
+            offset=offset,
+            limit=limit,
+        )
+
+    def list_checkpoints(
+        self,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+        paginate: bool = False,
+    ) -> list[RepoInfo]:
+        """List checkpoint repositories attached to the caller's training runs."""
+        if paginate:
+            return list(
+                self._iter_repos(
+                    "checkpoint",
+                    search=search,
+                    author=author,
+                    filter=filter,
+                    sort=sort,
+                    direction=direction,
+                    offset=offset,
+                    limit=limit,
+                )
+            )
+        items, _ = self._list_repos_page(
+            "checkpoint",
+            search=search,
+            author=author,
+            filter=filter,
+            sort=sort,
+            direction=direction,
+            offset=offset,
+            limit=limit,
+        )
+        return items
+
+    def iter_checkpoints(
+        self,
+        *,
+        search: str | None = None,
+        author: str | None = None,
+        filter: list[str] | str | None = None,
+        sort: str | None = None,
+        direction: int | str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> Iterator[RepoInfo]:
+        """Iterate checkpoint repositories across all pages."""
+        return self._iter_repos(
+            "checkpoint",
             search=search,
             author=author,
             filter=filter,
@@ -1382,6 +1492,389 @@ class DualStateApi:
 
         write_ref(repo_dir, revision, commit_sha)
         return snapshot_dir
+
+    # ------------------------------------------------------------------
+    # Training runs and checkpoints
+    # ------------------------------------------------------------------
+    def _training_run_call(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Any = None,
+        params: Any = None,
+    ) -> httpx.Response:
+        try:
+            return self.http.request(
+                method, f"{self.config.endpoint}{path}", json=json, params=params
+            )
+        except RepositoryNotFoundError as exc:
+            raise _translate_run_not_found(exc) from exc
+
+    def create_training_run(
+        self,
+        *,
+        namespace: str | None = None,
+        organization: str | None = None,
+        title: str | None = None,
+        mode: str = "local",
+        framework: str | None = None,
+        base_model: RepoRef | dict[str, Any] | None = None,
+        base_model_ref: str | None = None,
+        datasets: Sequence[RepoRef | dict[str, Any]] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> TrainingRun:
+        """Create a training run owned by the caller's personal or org namespace."""
+        payload: dict[str, Any] = {"mode": mode}
+        if title is not None:
+            payload["title"] = title
+        if namespace is not None:
+            payload["namespace"] = namespace
+        if organization is not None:
+            payload["organization"] = organization
+        if framework is not None:
+            payload["framework"] = framework
+        if base_model is not None:
+            payload["base_model"] = (
+                base_model.model_dump() if isinstance(base_model, RepoRef) else dict(base_model)
+            )
+        if base_model_ref is not None:
+            payload["base_model_ref"] = base_model_ref
+        if datasets:
+            payload["datasets"] = [
+                entry.model_dump() if isinstance(entry, RepoRef) else dict(entry)
+                for entry in datasets
+            ]
+        if metadata is not None:
+            payload["metadata"] = metadata
+        resp = self._training_run_call("POST", "/api/training-runs", json=payload)
+        return TrainingRun.model_validate(resp.json())
+
+    def _list_training_runs_page(
+        self,
+        *,
+        scope: str | None = None,
+        status: str | None = None,
+        namespace: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[TrainingRun], int | None]:
+        params: dict[str, Any] = {"offset": offset, "limit": min(limit, 500)}
+        if scope is not None:
+            params["scope"] = scope
+        if status is not None:
+            params["status"] = status
+        if namespace is not None:
+            params["namespace"] = namespace
+        resp = self._training_run_call("GET", "/api/training-runs", params=params)
+        items = [TrainingRun.model_validate(item) for item in resp.json()]
+        total_raw = resp.headers.get("x-total-count")
+        total = int(total_raw) if total_raw and total_raw.isdigit() else None
+        return items, total
+
+    def list_training_runs(
+        self,
+        *,
+        scope: str | None = None,
+        status: str | None = None,
+        namespace: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[TrainingRun]:
+        """List training runs visible to the authenticated caller."""
+        items, _ = self._list_training_runs_page(
+            scope=scope, status=status, namespace=namespace, offset=offset, limit=limit
+        )
+        return items
+
+    def iter_training_runs(
+        self,
+        *,
+        scope: str | None = None,
+        status: str | None = None,
+        namespace: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Iterator[TrainingRun]:
+        """Iterate training runs across all pages."""
+        current_offset = offset
+        page_limit = min(limit, 500)
+        while True:
+            items, total = self._list_training_runs_page(
+                scope=scope,
+                status=status,
+                namespace=namespace,
+                offset=current_offset,
+                limit=page_limit,
+            )
+            yield from items
+            current_offset += len(items)
+            if not items:
+                return
+            if total is not None and current_offset >= total:
+                return
+
+    def get_training_run(self, run_id: str) -> TrainingRun:
+        """Fetch a training run with its members and attached checkpoint repos."""
+        resp = self._training_run_call("GET", f"/api/training-runs/{run_id}")
+        return TrainingRun.model_validate(resp.json())
+
+    def update_training_run(
+        self,
+        run_id: str,
+        *,
+        title: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        status: str | None = None,
+    ) -> TrainingRun:
+        """Edit a run's title, metadata or status."""
+        payload: dict[str, Any] = {}
+        if title is not None:
+            payload["title"] = title
+        if metadata is not None:
+            payload["metadata"] = metadata
+        if status is not None:
+            payload["status"] = status
+        if not payload:
+            raise ValueError("nothing to update")
+        resp = self._training_run_call("PATCH", f"/api/training-runs/{run_id}", json=payload)
+        return TrainingRun.model_validate(resp.json())
+
+    def archive_training_run(self, run_id: str) -> TrainingRun:
+        """Archive a training run, blocking further joins and uploads."""
+        return self.update_training_run(run_id, status="archived")
+
+    def delete_training_run(self, run_id: str) -> dict[str, Any]:
+        """Delete a training run, detaching (but keeping) its checkpoint repos."""
+        resp = self._training_run_call("DELETE", f"/api/training-runs/{run_id}")
+        return cast(dict[str, Any], resp.json())
+
+    def join_training_run(self, run_id: str) -> TrainingRun:
+        """Join a training run as a participant."""
+        resp = self._training_run_call("POST", f"/api/training-runs/{run_id}/join")
+        return TrainingRun.model_validate(resp.json())
+
+    def leave_training_run(self, run_id: str) -> dict[str, Any]:
+        """Leave a training run, detaching the caller's attached repos."""
+        resp = self._training_run_call("POST", f"/api/training-runs/{run_id}/leave")
+        return cast(dict[str, Any], resp.json())
+
+    def training_run_members(self, run_id: str) -> list[TrainingRunMember]:
+        """List the members of a training run."""
+        resp = self._training_run_call("GET", f"/api/training-runs/{run_id}/members")
+        data = resp.json()
+        raw_members = data.get("members", data) if isinstance(data, dict) else data
+        return [TrainingRunMember.model_validate(item) for item in raw_members]
+
+    def remove_training_run_member(self, run_id: str, username: str) -> dict[str, Any]:
+        """Remove a participant from a run, detaching their attached repos."""
+        resp = self._training_run_call("DELETE", f"/api/training-runs/{run_id}/members/{username}")
+        return cast(dict[str, Any], resp.json())
+
+    def attach_checkpoint_repo(self, run_id: str, repo_id: str) -> dict[str, Any]:
+        """Attach a checkpoint repository to a training run."""
+        if "/" not in repo_id:
+            raise ValueError("repository reference needs namespace/name")
+        namespace, name = repo_id.strip("/").split("/", 1)
+        resp = self._training_run_call(
+            "POST",
+            f"/api/training-runs/{run_id}/repos",
+            json={"namespace": namespace, "name": name},
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def detach_checkpoint_repo(self, run_id: str, repo_id: str) -> dict[str, Any]:
+        """Detach a checkpoint repository from a training run."""
+        if "/" not in repo_id:
+            raise ValueError("repository reference needs namespace/name")
+        namespace, name = repo_id.strip("/").split("/", 1)
+        resp = self._training_run_call(
+            "DELETE", f"/api/training-runs/{run_id}/repos/{namespace}/{name}"
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def _checkpoint_summary(self, repo_id: str) -> dict[str, Any] | None:
+        try:
+            info = self.repo_info(repo_id, repo_type="checkpoint")
+        except RepositoryNotFoundError:
+            return None
+        return info.checkpoint
+
+    def list_checkpoint_uploads(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "checkpoint",
+    ) -> list[CheckpointUpload]:
+        """List the validated uploads recorded in a checkpoint repository's summary."""
+        if repo_type != "checkpoint":
+            raise ValueError(f"Unsupported repo_type: {repo_type}")
+        summary = self._checkpoint_summary(repo_id)
+        if summary is None:
+            raise RepositoryNotFoundError(f"Repository not found: {repo_id}", status_code=404)
+        uploads = summary.get("uploads") or []
+        return [
+            CheckpointUpload.model_validate({"repo_id": repo_id, **entry})
+            for entry in uploads
+            if isinstance(entry, dict)
+        ]
+
+    def download_checkpoint(
+        self,
+        repo_id: str,
+        *,
+        revision: str = "main",
+        local_dir: str | Path | None = None,
+        cache_dir: str | Path | None = None,
+        allow_patterns: list[str] | None = None,
+        ignore_patterns: list[str] | None = None,
+        force_download: bool = False,
+        local_files_only: bool = False,
+        show_progress: bool | None = None,
+        max_workers: int = 4,
+    ) -> Path:
+        """Download a checkpoint repository revision (or one label) into the cache or a dir."""
+        return self.snapshot_download(
+            repo_id,
+            repo_type="checkpoint",
+            revision=revision,
+            cache_dir=cache_dir,
+            local_dir=local_dir,
+            allow_patterns=allow_patterns,
+            ignore_patterns=ignore_patterns,
+            force_download=force_download,
+            local_files_only=local_files_only,
+            show_progress=show_progress,
+            max_workers=max_workers,
+        )
+
+    def _caller_username(self) -> str:
+        info = self.whoami()
+        for key in ("name", "username", "preferred_username"):
+            value = info.get(key)
+            if isinstance(value, str) and value:
+                return value
+        raise DualStateHubError("could not determine the authenticated username")
+
+    def _resolve_checkpoint_repo(
+        self,
+        repo: str | None,
+        *,
+        namespace: str | None,
+        run_id: str,
+    ) -> str:
+        if repo:
+            cleaned = repo.strip("/")
+            if "/" in cleaned:
+                return cleaned
+            caller = self._caller_username()
+            return f"{namespace or caller}/{cleaned}"
+        caller = self._caller_username()
+        tail = run_id.rsplit("_", 1)[-1][-8:] or run_id[-8:]
+        return f"{namespace or caller}/{tail}-{caller}"
+
+    def _ensure_checkpoint_tag(self, repo_id: str, label: str) -> None:
+        refs = self.list_repo_refs(repo_id, repo_type="checkpoint")
+        if any(ref.name == label for ref in refs.tags):
+            return
+        try:
+            self.create_tag(repo_id, label, revision="main", repo_type="checkpoint")
+        except ConflictError:
+            return
+
+    def push_checkpoint(
+        self,
+        run_id: str,
+        *,
+        local_dir: str | Path | None = None,
+        files: dict[str, str] | list[str | Path] | None = None,
+        repo: str | None = None,
+        label: str | None = None,
+        kind: str = "checkpoint",
+        metrics: dict[str, object] | None = None,
+        artifacts: dict[str, str] | None = None,
+        namespace: str | None = None,
+        tag: bool = True,
+        step: int | None = None,
+        show_progress: bool | None = None,
+        max_workers: int = 4,
+    ) -> CheckpointUpload:
+        """Upload one checkpoint round (files + manifests) and tag its label.
+
+        Builds ``<label>/manifest.json`` and root ``run.json``, attaches the
+        checkpoint repo to the run, pushes the files through the chunked OCI
+        plane at ``revision=<label>`` (which materializes the commit and creates
+        ``refs/tags/<label>``), and returns the parsed upload.
+        """
+        if local_dir is None:
+            raise ValueError("local_dir is required for push_checkpoint")
+        validate_kind(kind)
+        run = self.get_training_run(run_id)
+        repo_id = self._resolve_checkpoint_repo(repo, namespace=namespace, run_id=run_id)
+        summary = self._checkpoint_summary(repo_id)
+        existing_labels: set[str] = set()
+        if summary:
+            for entry in summary.get("uploads") or []:
+                if isinstance(entry, dict) and isinstance(entry.get("label"), str):
+                    existing_labels.add(entry["label"])
+        if label is None:
+            chosen_label = next_round_label(existing_labels)
+        else:
+            chosen_label = validate_label(label)
+            if chosen_label in existing_labels:
+                raise CheckpointManifestError(
+                    f"upload label '{chosen_label}' already exists", status_code=409
+                )
+        entries = collect_checkpoint_files(
+            local_dir, artifacts=artifacts, files=files, default_kind=kind
+        )
+        tool = f"dualstate-hub/{__version__}"
+        staged = stage_checkpoint_upload(
+            run,
+            repo_id,
+            chosen_label,
+            entries,
+            kind=kind,
+            metrics=metrics,
+            step=step,
+            tool=tool,
+        )
+        try:
+            try:
+                self.create_checkpoint_repo(repo_id, run_id=run_id, private=True, exist_ok=True)
+                self.attach_checkpoint_repo(run_id, repo_id)
+                upload_res = self.upload_folder(
+                    staged.root,
+                    repo_id,
+                    repo_type="checkpoint",
+                    revision=chosen_label,
+                    commit_message=f"Upload checkpoint {chosen_label}",
+                    show_progress=show_progress,
+                    max_workers=max_workers,
+                )
+                if tag:
+                    self._ensure_checkpoint_tag(repo_id, chosen_label)
+            except (ValidationError, ConflictError) as exc:
+                if isinstance(exc, CheckpointManifestError):
+                    raise
+                raise CheckpointManifestError(
+                    str(exc), status_code=exc.status_code, response=exc.response
+                ) from exc
+        finally:
+            shutil.rmtree(staged.root, ignore_errors=True)
+        manifest = staged.manifest
+        return CheckpointUpload(
+            repo_id=repo_id,
+            label=chosen_label,
+            kind=kind,
+            round=manifest.round,
+            step=manifest.step,
+            created_at=manifest.created_at,
+            metrics=dict(manifest.metrics),
+            files=list(manifest.files),
+            commit=upload_res.get("sha") or upload_res.get("digest"),
+            manifest=manifest,
+        )
 
     # ------------------------------------------------------------------
     # Organizations and account (monolith plane: hub.dualstate.eu/api)

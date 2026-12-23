@@ -158,6 +158,113 @@ def test_upload_folder_and_snapshot_download_oci(tmp_path: Path) -> None:
     assert scan_cache(cache_dir).repos == []
 
 
+def test_checkpoint_oci_upload_and_snapshot_download(tmp_path: Path) -> None:
+    src_dir = tmp_path / "round-0001"
+    src_dir.mkdir()
+    (src_dir / "adapter_model.safetensors").write_bytes(b"adapter-payload")
+    (src_dir / "metrics.json").write_text('{"loss": 1.25}', encoding="utf-8")
+
+    blobs: dict[str, bytes] = {}
+    uploads: dict[str, bytearray] = {}
+    manifests: dict[str, dict] = {}
+    upload_seq = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        path = request.url.path
+
+        if host == "oci.dualstate.eu":
+            if path == "/v2/":
+                return httpx.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": 'Bearer realm="https://oci.dualstate.eu/token",service="dualstate-oci"'
+                    },
+                )
+            if path == "/token":
+                return httpx.Response(200, json={"token": "oci_bearer_tok"})
+            if request.method == "HEAD" and "/blobs/" in path:
+                digest = path.split("/blobs/")[-1]
+                if digest in blobs:
+                    return httpx.Response(200, headers={"Content-Length": str(len(blobs[digest]))})
+                return httpx.Response(404)
+            if request.method == "POST" and path.endswith("/blobs/uploads/"):
+                upload_seq["n"] += 1
+                uid = f"u{upload_seq['n']}"
+                uploads[uid] = bytearray()
+                return httpx.Response(
+                    202,
+                    headers={
+                        "Location": f"/v2/checkpoints/ns/ckpt/blobs/uploads/{uid}",
+                        "OCI-Chunk-Min-Length": "5242880",
+                    },
+                )
+            if request.method == "PATCH" and "/blobs/uploads/" in path:
+                uid = path.split("/blobs/uploads/")[-1]
+                uploads[uid].extend(request.content)
+                return httpx.Response(
+                    202,
+                    headers={"Location": f"/v2/checkpoints/ns/ckpt/blobs/uploads/{uid}"},
+                )
+            if request.method == "PUT" and "/blobs/uploads/" in path:
+                uid = path.split("/blobs/uploads/")[-1]
+                digest = request.url.params["digest"]
+                data = bytes(uploads.pop(uid))
+                blobs[digest] = data
+                return httpx.Response(201)
+            if request.method == "PUT" and "/manifests/" in path:
+                ref = path.split("/manifests/")[-1]
+                manifests[ref] = json.loads(request.content.decode("utf-8"))
+                return httpx.Response(
+                    201,
+                    headers={
+                        "X-DualStateHub-Materialized": "ckptcommit1",
+                        "Docker-Content-Digest": "sha256:ckptmanifest",
+                    },
+                )
+            if request.method == "GET" and "/manifests/" in path:
+                ref = path.split("/manifests/")[-1]
+                if ref not in manifests:
+                    return httpx.Response(404, json={"errors": [{"code": "MANIFEST_UNKNOWN"}]})
+                return httpx.Response(200, json=manifests[ref])
+            if request.method == "GET" and "/blobs/" in path:
+                digest = path.split("/blobs/")[-1]
+                return httpx.Response(
+                    307,
+                    headers={"Location": f"https://cdn.dualstate.eu/presigned/{digest}"},
+                )
+
+        if host == "cdn.dualstate.eu" and path.startswith("/presigned/"):
+            digest = path.split("/presigned/")[-1]
+            return httpx.Response(200, content=blobs[digest])
+
+        if (
+            host == "registry.dualstate.eu"
+            and path == "/api/checkpoints/ns/ckpt/revision/round-0001"
+        ):
+            return httpx.Response(200, json={"id": "ns/ckpt", "sha": "ckptcommit1"})
+
+        return httpx.Response(404, json={"error": f"Unhandled {request.method} {request.url}"})
+
+    cache_dir = tmp_path / "cache"
+    api = DualStateApi(
+        token="dshub_test",
+        cache_dir=cache_dir,
+        transport=httpx.MockTransport(handler),
+    )
+
+    push_res = api.upload_folder(src_dir, "ns/ckpt", repo_type="checkpoint", revision="round-0001")
+    assert push_res["sha"] == "ckptcommit1"
+    assert "round-0001" in manifests
+    assert manifests["round-0001"]["artifactType"] == (
+        "application/vnd.dualstatehub.checkpoint.v1+json"
+    )
+
+    snap_path = api.snapshot_download("ns/ckpt", repo_type="checkpoint", revision="round-0001")
+    assert snap_path == (cache_dir / "hub" / "checkpoints--ns--ckpt" / "snapshots" / "ckptcommit1")
+    assert (snap_path / "metrics.json").read_text(encoding="utf-8") == '{"loss": 1.25}'
+
+
 def test_ds_hub_download_resolve_redirect(tmp_path: Path) -> None:
     content = b"single-file-lfs-content"
 

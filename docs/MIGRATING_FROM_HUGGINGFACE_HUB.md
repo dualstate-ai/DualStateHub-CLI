@@ -29,8 +29,16 @@ Hugging Face.
 - **File bytes move over OCI, not git-LFS.** Uploads and downloads use the OCI
   Distribution Spec: chunked, resumable, SHA-256 verified. There is no git-LFS batch
   protocol and no `git` dependency.
-- **Repository types.** `model`, `dataset`, and `container`. There is no Spaces
-  concept. Container repositories are transferred as artifacts and never executed.
+- **Repository types.** `model`, `dataset`, `container`, and `checkpoint`. There is
+  no Spaces concept. Container repositories are transferred as artifacts and never
+  executed. Checkpoint repositories hold training run artifacts in immutable label
+  directories (`round-0001/`, …) with a root `run.json` and per-upload manifest; they
+  are attached to a training run and uploaded through the API/OCI plane (raw
+  `git push` is refused).
+- **Training runs.** A lightweight `run_...` record groups the base model, datasets,
+  members, and checkpoint repositories. This has no Hugging Face Hub equivalent; the
+  hub stores and relates the artifacts and does not run training or orchestrate
+  federated learning.
 - **No xet.** The client never enables or requires xet storage.
 - **Token family.** The primary credential is a `dshub_` hub token minted in the
   DualState Hub web interface. Legacy `hf_` tokens are accepted but never minted.

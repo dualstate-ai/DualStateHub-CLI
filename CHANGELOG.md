@@ -2,6 +2,64 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.3.0
+
+### Training runs and checkpoints
+
+- Added the `checkpoint` repository type: hub prefix `/checkpoints/`, OCI name
+  `checkpoints/<namespace>/<name>`, artifact type
+  `application/vnd.dualstatehub.checkpoint.v1+json`, and cache folder
+  `checkpoints--namespace--name`. Checkpoint repos are git-backed, private by
+  default, attached to a training run, and excluded from public search/showcase.
+- Added SDK training-run methods on `DualStateApi`: `create_training_run`,
+  `list_training_runs`, `iter_training_runs`, `get_training_run`,
+  `update_training_run`, `archive_training_run`, `delete_training_run`,
+  `join_training_run`, `leave_training_run`, `training_run_members`,
+  `remove_training_run_member`, `attach_checkpoint_repo`, `detach_checkpoint_repo`,
+  `create_checkpoint_repo`, and `create_repo(..., run_id=...)`.
+- Added `push_checkpoint`, `list_checkpoint_uploads`, `download_checkpoint`, and
+  `list_checkpoints` / `iter_checkpoints`. `push_checkpoint` writes the root
+  `run.json` and `<label>/manifest.json` (sha256 and bytes per file), attaches the
+  repo, uploads through the chunked OCI plane at `revision=<label>`, and ensures
+  the label tag. Labels default to the next `round-NNNN`; existing labels are
+  immutable and never reused.
+- Added typed models (`TrainingRun`, `TrainingRunMember`, `TrainingRunRepo`,
+  `RepoRef`, `TrainingRunCreate`, `TrainingRunUpdate`, `CheckpointUpload`,
+  `CheckpointFile`, `RunManifest`, `UploadManifest`) and errors
+  `TrainingRunNotFound` and `CheckpointManifestError`.
+- Added `ds_hub run` (`create`, `list`, `show`, `join`, `leave`, `members`,
+  `remove`, `attach`, `detach`, `archive`, `delete`) and `ds_hub checkpoint`
+  (`push`, `pull`, `uploads`). Every `--repo-type` option now accepts `checkpoint`;
+  `ds_hub search` stays models/datasets/containers because checkpoints are not
+  indexed.
+
+### Trainer hooks (optional extra `[trainers]`)
+
+- Added `dualstate_hub.training.DualStateCheckpointCallback`, a
+  `transformers.TrainerCallback` created through a lazy factory (importing the
+  package never imports transformers). It captures `on_log` scalars, records the
+  `on_save` checkpoint directory, and uploads at round boundaries or train end.
+  Upload failures are collected on `callback.errors` without aborting training
+  unless `fail_on_error=True`; `background=True` uploads on a worker thread.
+- Added provider bridges `WandbMetricsSource` and `TrackioMetricsSource` that read
+  an already-configured provider's finalized history/summary without registering a
+  `report_to` backend or patching trainer internals.
+- Each round uploads an end-of-run metrics archive: `history.csv` (one row per
+  logged step), `summary.json` (last/min/max/final values, runtime, total steps),
+  `config.json` (merged training args, model config, version pins, datasets), and
+  optional `system.jsonl` / `train.log`.
+- Optional dependency: `pip install "dualstate-hub[trainers]"` adds
+  `transformers`; the base package has no new required dependencies.
+
+### Documentation
+
+- Added `docs/specs/training-checkpoints.md` documenting the checkpoint repository
+  contract, manifests, SDK/CLI surface, and trainer hooks.
+- Updated README, concepts, CLI reference, SDK guide, getting started, and the
+  Hugging Face migration guide with training runs and checkpoints. The hub stores
+  and relates training artifacts; it does not run training or orchestrate
+  federated learning.
+
 ## 0.2.1
 
 ### License

@@ -147,6 +147,97 @@ with DualStateApi() as api:
     semantic = api.semantic_search("text to image models", repo_type="model", limit=10)
 ```
 
+## Training runs and checkpoints
+
+A training run groups a base model, datasets, members, and one checkpoint repository
+per participant. The hub stores and relates these artifacts; it does not run training
+or orchestrate federated learning.
+
+```python
+from dualstate_hub import DualStateApi
+
+with DualStateApi() as api:
+    run = api.create_training_run(
+        title="SmolLM2 FL",
+        mode="simulation",
+        framework="flower",
+        base_model={"namespace": "dualstate-ai", "name": "smollm2-135m", "revision": "main"},
+        datasets=[{"namespace": "dualstate-ai", "name": "flower-tune"}],
+        metadata={"rounds": 20},
+    )
+
+    # Each participant joins with their own account, then pushes a round:
+    api.join_training_run(run.id)
+    upload = api.push_checkpoint(
+        run.id,
+        local_dir="./run-output",
+        repo="alice/fl-smollm2-p0",  # created and attached if missing
+        label="round-0003",  # or omit for the next round-NNNN
+        artifacts={  # path relative to local_dir -> kind
+            "out/adapter_model.safetensors": "checkpoint",
+            "out/adapter_config.json": "config",
+            "out/metrics.json": "metric",
+            "logs/train.log": "log",
+            "out/loss.png": "diagram",
+        },
+        metrics={"loss": 1.23, "mean_token_accuracy": 0.69},
+    )
+    print(upload.label, upload.repo_id, [f.path for f in upload.files])
+
+    # The coordinator reads the run and each member's uploads:
+    detail = api.get_training_run(run.id)
+    for repo in detail.repos:
+        uploads = api.list_checkpoint_uploads(f"{repo.namespace}/{repo.name}")
+        print(repo.name, repo.latestLabel, len(uploads))
+
+    # Pull a specific round:
+    api.download_checkpoint("alice/fl-smollm2-p0", revision="round-0003", local_dir="./pull")
+```
+
+`push_checkpoint` writes the root `run.json` from the run's refs and a
+`<label>/manifest.json` with sha256 and byte counts, attaches the repo to the run,
+uploads over the chunked OCI plane at `revision=<label>`, and ensures the label tag.
+Raw `git push` is refused for checkpoint repos; upload individual files rather than
+tar archives. A refused label or manifest raises `CheckpointManifestError`, and a
+missing run raises `TrainingRunNotFound`.
+
+### Transparent trainer callback
+
+Any `transformers.Trainer` (including TRL trainers) can upload automatically through
+`DualStateCheckpointCallback`, a `transformers.TrainerCallback` built lazily by a
+factory. Install the optional extra with `pip install "dualstate-hub[trainers]"`.
+
+```python
+from dualstate_hub.training import DualStateCheckpointCallback
+
+callback = DualStateCheckpointCallback(
+    run_id=run.id,
+    repo="alice/fl-smollm2-p0",
+    label_prefix="round",
+)
+trainer = SFTTrainer(..., callbacks=[callback])  # any TRL trainer
+trainer.train()
+```
+
+The callback reads what the trainer logs (`on_log`) and, when `report_to` already
+names `wandb` or `trackio`, merges the provider's finalized history through
+`WandbMetricsSource` / `TrackioMetricsSource`. It never registers itself as a
+`report_to` backend or patches trainer internals. At each round flush (every N steps,
+every N rounds, or at `on_train_end`) it uploads the saved checkpoint plus an
+end-of-run metrics archive:
+
+| File | Kind | Contents |
+| :-- | :-- | :-- |
+| `history.csv` | `metric` | One row per logged step: step, epoch, and every scalar the trainer/provider emitted. |
+| `summary.json` | `metric` | Last/min/max per key, final values, total steps, runtime. |
+| `config.json` | `config` | Merged `TrainingArguments`, model config, framework version pins, datasets. |
+| `system.jsonl` | `log` | Optional GPU/CPU/VRAM/temperature samples when the trainer logged them. |
+| `train.log` | `log` | Optional trainer log tail when included as an artifact. |
+
+Failures are logged and collected on `callback.errors` without aborting training
+unless `fail_on_error=True`; `background=True` submits uploads on a worker thread.
+Repeated `fit()` calls start a new round each time.
+
 ## Inspect files and revisions
 
 ```python
@@ -250,7 +341,9 @@ except DualStateHubError as exc:
 The full hierarchy: `DualStateHubError` (base), then `AuthError`,
 `RepositoryNotFoundError`, `EntryNotFoundError`, `GatedRepoError`,
 `AnonymousDownloadError`, `QuotaExceededError`, `RateLimitError`, `ConflictError`,
-`ValidationError`, `UnsupportedFeatureError`, and `OfflineError`.
+`ValidationError`, `UnsupportedFeatureError`, `OfflineError`,
+`TrainingRunNotFound` (a `RepositoryNotFoundError`), and
+`CheckpointManifestError` (a `ValidationError`).
 
 ## Full API surface
 
@@ -259,15 +352,19 @@ The full hierarchy: `DualStateHubError` (base), then `AuthError`,
 | Area | Methods |
 | :-- | :-- |
 | Auth | `whoami` |
-| Repositories | `create_repo`, `delete_repo`, `repo_info`, `repo_metadata`, `update_repo_settings`, `update_repo_card`, `repo_readme` |
-| Listing and search | `list_models`, `iter_models`, `list_datasets`, `iter_datasets`, `list_containers`, `iter_containers`, `list_tags`, `search`, `semantic_search` |
+| Repositories | `create_repo` (with `run_id=` for checkpoints), `create_checkpoint_repo`, `delete_repo`, `repo_info`, `repo_metadata`, `update_repo_settings`, `update_repo_card`, `repo_readme` |
+| Listing and search | `list_models`, `iter_models`, `list_datasets`, `iter_datasets`, `list_containers`, `iter_containers`, `list_checkpoints`, `iter_checkpoints`, `list_tags`, `search`, `semantic_search` |
 | Files and revisions | `list_repo_tree`, `list_repo_files`, `get_paths_info`, `list_repo_refs`, `create_tag`, `delete_tag`, `create_branch`, `delete_branch` |
 | Transfer | `upload_file`, `upload_folder`, `delete_file`, `ds_hub_download`, `snapshot_download` |
+| Training runs | `create_training_run`, `list_training_runs`, `iter_training_runs`, `get_training_run`, `update_training_run`, `archive_training_run`, `delete_training_run`, `join_training_run`, `leave_training_run`, `training_run_members`, `remove_training_run_member`, `attach_checkpoint_repo`, `detach_checkpoint_repo` |
+| Checkpoints | `push_checkpoint`, `list_checkpoint_uploads`, `download_checkpoint` |
 | Organizations and account | `list_orgs`, `create_org`, `org_members`, `list_hub_tokens`, `create_hub_token`, `revoke_hub_token` |
 | Evidence | `verify_attestation` |
 
 Module-level helpers: `login`, `logout`, `ds_hub_download`, `snapshot_download`,
-`scan_cache`, `delete_cache`.
+`scan_cache`, `delete_cache`. Trainer hooks live in `dualstate_hub.training`:
+`DualStateCheckpointCallback`, `detect_metrics_source`, `WandbMetricsSource`,
+`TrackioMetricsSource`, and `MetricsSource`.
 
 Constructor overrides: `DualStateApi(token=..., endpoint=..., oci_endpoint=...,
 hub_endpoint=..., account_token=..., home_dir=..., cache_dir=..., offline=...,

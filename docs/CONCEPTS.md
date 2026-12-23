@@ -70,19 +70,43 @@ anything it downloads (see "Container repositories" below).
 
 ## Repository types
 
-Every repository on DualState Hub is one of three types:
+Every repository on DualState Hub is one of four types:
 
 | Type | Use | `--repo-type` value |
 | :-- | :-- | :-- |
 | `model` | Model weights, configs, tokenizers, and card files. | `model` (default) |
 | `dataset` | Datasets and their documentation. | `dataset` |
 | `container` | Container images, stored and transferred as artifacts. | `container` |
+| `checkpoint` | Training checkpoints and run artifacts, uploaded in immutable rounds. | `checkpoint` |
 
 **Container repositories are artifacts, never executables.** `ds_hub` lists, uploads,
 downloads, tags, and manages them as registry content. It does not run container image
 layers on your machine, on any platform. If you want to run an image locally, that is
 a job for a container runtime such as Docker or Podman, with the image pulled from the
 registry separately.
+
+## Training runs and checkpoints
+
+A training run is a lightweight record (`run_...`) that groups a base model, optional
+datasets, a list of members, and one or more checkpoint repositories. It is owned by a
+personal or organization namespace and readable by its members, the owning namespace,
+and administrators; there is no public run page. Participants join with
+`ds_hub run join`.
+
+A checkpoint repository (`repo_type="checkpoint"`, URL prefix `/checkpoints/`) is a
+git-backed repository attached to exactly one run. Uploads are append-only label
+directories (`round-0001/`, `step-000500/`, …) declared by a `round-0001/manifest.json`
+and a root `run.json`, written for you by `push_checkpoint` or the trainer callback.
+Each label is tagged so it resolves like any other revision, and existing label
+directories are immutable. Checkpoint repositories default to private; run members can
+read each other's attached repositories, but only the owning namespace can write. They
+are excluded from public search, the catalogue, and public showcases, and raw `git push`
+is refused — use the API/OCI upload path or the CLI.
+
+DualState Hub is complementary to Hugging Face and Flower Labs. It stores and relates
+training artifacts and runs; it does not orchestrate training or federated learning,
+schedule jobs, or partition datasets. A trainer or Flower client uploads its own
+outputs, and the hub keeps the record.
 
 ## Revisions: branches, tags, and commit shas
 

@@ -104,9 +104,32 @@ ds_hub repo files your-namespace/your-model --recursive
 
 For datasets and container repositories add `--repo-type dataset` or
 `--repo-type container`. Container repositories are stored and transferred as
-artifacts; `ds_hub` never executes them.
+artifacts; `ds_hub` never executes them. Training checkpoints use
+`--repo-type checkpoint` and are attached to a training run.
 
-## 6. Check supply chain evidence
+## 6. Training runs and checkpoints
+
+A training run groups participants and their checkpoint repositories. Create a run,
+let participants join, and push rounds:
+
+```bash
+ds_hub run create --title "SmolLM2 FL" --mode simulation --framework flower \
+  --base-model dualstate-ai/smollm2-135m --dataset dualstate-ai/flower-tune
+ds_hub run join <run-id>
+ds_hub checkpoint push ./round-0001 --run <run-id> --repo your-namespace/fl-smollm2-p0 \
+  --label round-0001 --metrics ./round-0001/metrics.json
+ds_hub run show <run-id>
+ds_hub checkpoint uploads your-namespace/fl-smollm2-p0
+```
+
+The push writes `run.json` and `round-0001/manifest.json`, uploads weights, configs,
+metrics, logs, and diagrams (PNG/PDF), and tags the round. Run members can pull any
+round with `ds_hub checkpoint pull your-namespace/fl-smollm2-p0 --revision round-0001`.
+The hub stores and relates these artifacts; it does not run training or orchestrate
+federated learning. In Python, the `dualstate_hub.training` callback uploads each
+trainer round and its metrics archive automatically (see the SDK guide).
+
+## 7. Check supply chain evidence
 
 ```bash
 ds_hub verify your-namespace/your-model

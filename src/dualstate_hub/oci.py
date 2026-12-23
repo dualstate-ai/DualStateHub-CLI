@@ -54,6 +54,8 @@ def oci_repo_name(repo_id: str, repo_type: str = "model") -> str:
         return f"datasets/{lowered}"
     if repo_type == "container":
         return f"containers/{lowered}"
+    if repo_type == "checkpoint":
+        return f"checkpoints/{lowered}"
     raise ValueError(f"Unsupported repo_type: {repo_type}")
 
 
