@@ -208,6 +208,41 @@ with DualStateApi() as api:
     print(upload.label, [f.path for f in upload.files])
 ```
 
+### Manual training loops
+
+For hand-written training loops or other frameworks, call `push_checkpoint` at each
+round boundary directly:
+
+```python
+from pathlib import Path
+
+with DualStateApi() as api:
+    run = api.get_training_run(run_id)
+    for epoch in range(start_epoch, epochs):
+        train_one_epoch(model, loader, optimizer, epoch)
+        round_dir = Path(f"./rounds/round-{epoch:04d}")
+        save_checkpoint(model, optimizer, round_dir)
+        (round_dir / "metrics.json").write_text(
+            json.dumps({"loss": last_loss, "epoch": epoch}), encoding="utf-8"
+        )
+        api.push_checkpoint(
+            run.id,
+            local_dir=round_dir,
+            repo="namespace/fl-smollm2-p0",
+            label=f"round-{epoch:04d}",
+            artifacts={
+                "adapter_model.safetensors": "checkpoint",
+                "optimizer.pt": "checkpoint",
+                "metrics.json": "metric",
+            },
+            metrics={"loss": last_loss, "epoch": epoch},
+        )
+```
+
+Use a fresh label for every round; existing labels are immutable. `push_checkpoint`
+writes `run.json` and `<label>/manifest.json` for you and uploads through the
+chunked OCI plane.
+
 The task-oriented cookbook, including pagination, semantic search, cache management,
 and typed exceptions, is in
 [docs/PYTHON_SDK_GUIDE.md](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/docs/PYTHON_SDK_GUIDE.md).
