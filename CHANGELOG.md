@@ -2,6 +2,21 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.3.1
+
+### Fixes
+
+- Redacted secret-like keys recursively in the trainer metrics archive
+  `config.json` (for example `training_args.hub_token`, API keys, passwords, and
+  nested credentials) before upload.
+- `system.jsonl` is now written only when at least one row carries a resource
+  metric (GPU/CPU/memory/VRAM/temperature/power/utilisation); step/epoch-only rows
+  no longer produce an empty-resource file.
+- `upload_on_save=True` (the default) now uploads a round from `on_save`;
+  `upload_on_save=False` keeps uploads at `on_train_end` and `every_n_*` boundaries.
+- Documented a manual training-loop recipe using `push_checkpoint` in the Python
+  SDK guide and checkpoint client contract.
+
 ## 0.3.0
 
 ### Training runs and checkpoints

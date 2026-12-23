@@ -11,6 +11,54 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 _SYSTEM_KEY_RE = re.compile(r"(memory|vram|cpu|gpu|temp|power|util)", re.IGNORECASE)
+_SECRET_KEY_MARKERS = (
+    "secret",
+    "password",
+    "passwd",
+    "credential",
+    "authorization",
+    "private_key",
+    "api_key",
+    "apikey",
+    "access_key",
+)
+_SAFE_TOKEN_PREFIXES = (
+    "eos",
+    "bos",
+    "pad",
+    "unk",
+    "sep",
+    "cls",
+    "mask",
+    "decoder_start",
+    "forced_eos",
+    "additional_special",
+    "special",
+)
+
+
+def _is_secret_key(key: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+    if any(marker in normalized for marker in _SECRET_KEY_MARKERS):
+        return True
+    if "tokenizer" in normalized or normalized.endswith(("_token_id", "_token_ids", "_tokens")):
+        return False
+    if "token" not in normalized.split("_"):
+        return False
+    return not any(normalized.startswith(f"{prefix}_") for prefix in _SAFE_TOKEN_PREFIXES)
+
+
+def redact_secrets(value: Any) -> Any:
+    """Recursively replace values under secret-like keys with ``<REDACTED>``."""
+    if isinstance(value, Mapping):
+        redacted: dict[str, Any] = {}
+        for key, item in value.items():
+            key_str = str(key)
+            redacted[key_str] = "<REDACTED>" if _is_secret_key(key_str) else redact_secrets(item)
+        return redacted
+    if isinstance(value, (list, tuple, set)):
+        return [redact_secrets(item) for item in value]
+    return value
 
 
 def is_scalar(value: object) -> bool:
@@ -115,17 +163,21 @@ def system_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Extract optional resource-sampling rows (GPU/CPU/VRAM/temperature)."""
     extracted: list[dict[str, Any]] = []
     for row in rows:
-        picked = {
+        resources = {
             key: value
             for key, value in row.items()
-            if key != "step" and is_scalar(value) and (key == "epoch" or _SYSTEM_KEY_RE.search(key))
+            if key not in ("step", "epoch") and is_scalar(value) and _SYSTEM_KEY_RE.search(str(key))
         }
-        if picked:
-            entry: dict[str, Any] = {}
-            if row.get("step") is not None:
-                entry["step"] = row["step"]
-            entry.update(picked)
-            extracted.append(entry)
+        if not resources:
+            continue
+        entry: dict[str, Any] = {}
+        if row.get("step") is not None:
+            entry["step"] = row["step"]
+        epoch = row.get("epoch")
+        if epoch is not None and is_scalar(epoch):
+            entry["epoch"] = epoch
+        entry.update(resources)
+        extracted.append(entry)
     return extracted
 
 
