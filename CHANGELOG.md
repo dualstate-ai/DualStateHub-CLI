@@ -2,6 +2,48 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.4.0
+
+### Training SDK
+
+- Added the transformer-free `CheckpointReporter` for plain PyTorch,
+  scikit-learn, custom trainers and federated loops. It records scalar metrics,
+  stages the metrics archive, copies saved files and declared artifacts, and
+  pushes checkpoints; `background=True` uploads on a worker thread and joins on
+  context-manager exit.
+- `DualStateCheckpointCallback` now wraps `CheckpointReporter`. Default upload
+  labels follow the run mode (`round-NNNN` for federated/simulation,
+  `upload-NNNNNN` for local), and an auto-created run defaults to
+  `framework="trl"` unless supplied.
+- Added `round` and `step` manifest fields to checkpoint uploads, mode-aware next
+  label selection in `push_checkpoint`, `list_training_frameworks` on the SDK,
+  `ds_hub run frameworks`, and `--round` / `--step` on checkpoint push.
+- Added Python SDK recipes for PyTorch, scikit-learn, custom and federated
+  (Flower / NVIDIA FLARE) pipelines.
+
+### Security
+
+- Credential redaction covers training configuration, metrics archives, logs,
+  manifest metrics and auto-created run records. Credential-like keys (camelCase,
+  plural, concatenated, OIDC `id_token`, `end_user_token`, cookies, DB URLs, ...)
+  and credential-shaped values (provider tokens, AWS/Azure/base64 secrets,
+  PEM/PGP, JWT/JWE, auth headers, URL query and userinfo credentials,
+  high-entropy strings) are replaced with `<REDACTED>`.
+- Official model and training token parameters (`image_token_index`,
+  `max_new_tokens`, Qwen Omni `*_token_id`, ...) and numeric token metrics
+  (`mean_token_accuracy`, `token_entropy`, `token_healing`, ...) are preserved.
+- `saved/` checkpoint copies skip credential-named files, including
+  `training_args.bin` (which `transformers.Trainer` pickles with the raw
+  `hub_token`) and `.env*`, `*.pem`, `*.key`, `credentials.json`, `secrets.json`;
+  UTF-8 text files uploaded with kind `log` are scrubbed before staging.
+- `CheckpointReporter._ensure_run` redacts metadata and title before calling
+  `create_training_run`.
+
+### Documentation
+
+- Documented the archive redaction boundary in `docs/PYTHON_SDK_GUIDE.md` and
+  `docs/specs/training-checkpoints.md`.
+
 ## 0.3.1
 
 ### Fixes
