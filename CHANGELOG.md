@@ -2,6 +2,28 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.4.1
+
+### Training SDK
+
+- `list_training_frameworks` unwraps the server `{"frameworks": [...]}` envelope
+  and rejects malformed catalogue payloads with a validation error.
+- `push_checkpoint` and `CheckpointReporter` merge the live repository tree when
+  selecting the next upload label, so consecutive uploads do not reuse an
+  immutable label while the asynchronous checkpoint summary is stale.
+
+### Examples
+
+- Added a reproducible trainer catalogue under `examples/`: PyTorch MNIST,
+  scikit-learn Iris, and a pure-Python custom linear regression example. Each
+  example supports `--dry-run`, records deterministic metrics, and pushes
+  checkpoints through `CheckpointReporter`.
+- Pinned example dependencies in `examples/pyproject.toml` and
+  `examples/uv.lock`.
+- Documented the catalogue in `README.md`, `docs/GETTING_STARTED.md`,
+  `docs/PYTHON_SDK_GUIDE.md`, `docs/CLI_REFERENCE.md`, and
+  `docs/specs/training-checkpoints.md`.
+
 ## 0.4.0
 
 ### Training SDK

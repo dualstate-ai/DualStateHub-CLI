@@ -99,7 +99,7 @@ PyTorch example pins one CPU thread and enables deterministic algorithms. The
 reference results below were measured on CPU Linux with the versions locked in
 [`examples/uv.lock`](uv.lock): Python 3.12.13, torch 2.16.0+cpu, torchvision
 0.29.2, numpy 2.5.5, scipy 1.18.1, scikit-learn 1.10.0, skops 0.16.0, and
-dualstate-hub 0.4.0.
+dualstate-hub 0.4.1.
 
 | Example | Reference metrics |
 | :-- | :-- |
