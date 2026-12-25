@@ -111,3 +111,40 @@ Common options on all three scripts:
 
 The scripts accept the standard SDK environment variables, including
 `DS_HUB_ENDPOINT`, `DS_HUB_OCI`, `DS_HUB_HOME`, and `DS_HUB_TOKEN`.
+
+## Flower federated learning apps
+
+Two standalone Flower (`flwr`) apps live next to the local trainers. They use
+the modern Flower Message API and load models, tokenizers, and datasets from
+DualState Hub snapshots through the `dualstate-hub` SDK instead of Hugging Face
+Hub. Install each app's own `pyproject.toml` dependencies and run it with
+`flwr run` from its directory.
+
+| App | Task | DualState Hub usage |
+| :-- | :-- | :-- |
+| [quickstart-ds-hub](quickstart-ds-hub/README.md) | Federated sequence classification with a BERT-tiny model on an IMDB-style dataset | Downloads model and dataset snapshots via the SDK; partitions the dataset IID across clients; optionally records run metrics and per-round checkpoints |
+| [flowertune-llm-ds-hub](flowertune-llm-ds-hub/README.md) | Federated LLM LoRA fine-tuning with `transformers`, `peft`, `trl`, and `bitsandbytes` | Downloads base model and dataset via the SDK; optionally records run metrics and per-round checkpoints and pushes the final global LoRA adapter back to DualState Hub |
+
+Both apps accept `push-to-hub=true` to create a federated `simulation` run, log
+canonical per-round metrics, and upload immutable `round-NNNN` checkpoints
+through `CheckpointReporter`. Flowertune also publishes the final adapter to
+`output-repo`.
+
+```bash
+# Quickstart (CPU), with optional Hub metrics and checkpoint push
+cd examples/quickstart-ds-hub
+pip install -e .
+flwr run . --stream \
+  --run-config "push-to-hub=true checkpoint-repo=your-namespace/quickstart-ds-hub-flower"
+
+# Federated LLM fine-tuning (LoRA), with optional metrics, checkpoints, and adapter push
+cd examples/flowertune-llm-ds-hub
+pip install -e .
+flwr run . --stream \
+  --run-config "push-to-hub=true output-repo=your-namespace/flowertune-llm-lora checkpoint-repo=your-namespace/flowertune-llm-ds-hub-flower"
+```
+
+Both apps are adapted from Flower's examples
+([`quickstart-huggingface`](https://github.com/adap/flower/tree/main/examples/quickstart-huggingface)
+and [`flowertune-llm`](https://github.com/adap/flower/tree/main/examples/flowertune-llm));
+see their READMEs for configuration, authentication, and attribution.

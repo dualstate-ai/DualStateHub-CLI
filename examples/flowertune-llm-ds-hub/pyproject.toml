@@ -1,0 +1,125 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flowertune-llm-ds-hub"
+version = "1.0.0"
+description = "Federated LLM fine-tuning with Flower, LoRA, TRL, and DualState Hub"
+license = {file = "LICENSE"}
+authors = [
+    { name = "The Flower Authors", email = "hello@flower.ai" },
+]
+dependencies = [
+    "flwr[simulation]>=1.47.0",
+    "dualstate-hub>=0.4.2",
+    "torch>=2.4.0",
+    "transformers>=5.27.1",
+    "datasets>=5.2.0",
+    "peft>=0.22.0",
+    "trl>=1.20.0",
+    "bitsandbytes>=0.51.0",
+    "accelerate>=1.13.0",
+]
+
+[project.optional-dependencies]
+# CPU-only build: uv sync --extra cpu
+cpu = ["torch>=2.4.0"]
+# CUDA build: uv sync --extra cuda
+cuda = ["torch>=2.4.0"]
+# ROCm build: uv sync --extra rocm
+rocm = [
+    "torch>=2.4.0,<2.15",
+    "triton-rocm",
+    "amdsmi",
+]
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.2/"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu132/"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-rocm", extra = "rocm" },
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cuda", extra = "cuda" },
+]
+triton-rocm = { index = "pytorch-rocm" }
+
+[tool.uv]
+conflicts = [
+    [{ extra = "cpu" }, { extra = "rocm" }],
+    [{ extra = "cpu" }, { extra = "cuda" }],
+    [{ extra = "rocm" }, { extra = "cuda" }],
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["flowertune_llm_ds_hub"]
+
+[tool.flwr.app]
+publisher = "dualstate-ai"
+fab-format-version = 1
+flwr-version-target = "1.47.0"
+
+[tool.flwr.app.components]
+serverapp = "flowertune_llm_ds_hub.server_app:app"
+clientapp = "flowertune_llm_ds_hub.client_app:app"
+
+[tool.flwr.app.config]
+num-server-rounds = 10
+
+model.name = "HuggingFaceTB/SmolLM2-135M-Instruct"
+model.revision = "main"
+model.quantization = 4
+model.dtype = "auto"
+model.gradient-checkpointing = true
+model.lora.r = 8
+model.lora.alpha = 16
+model.lora.dropout = 0.05
+model.lora.target-modules = "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj"
+model.lora.use-dora = false
+
+dataset.name = "flwrlabs/code-alpaca-20k"
+dataset.revision = "main"
+dataset.split = "train"
+dataset.seed = 42
+dataset.eval-name = "google-research-datasets/mbpp"
+dataset.eval-revision = "main"
+dataset.eval-config = "full"
+dataset.eval-split = "validation"
+dataset.eval-samples = 64
+
+train.epochs = 1
+train.max-steps = 16
+train.batch-size = 4
+train.evaluate-batch-size = 8
+train.gradient-accumulation-steps = 1
+train.seq-length = 512
+train.learning-rate-max = 2e-4
+train.learning-rate-min = 1e-6
+train.logging-steps = 1
+train.bf16 = false
+train.activation-checkpointing = false
+train.seed = 42
+
+strategy.fraction-train = 1.0
+strategy.fraction-evaluate = 1.0
+
+output-dir = "results"
+output-private = false
+push-to-hub = false
+output-repo = ""
+checkpoint-repo = ""
+run-title = "Flower flowertune-llm-ds-hub"
+run-organization = ""

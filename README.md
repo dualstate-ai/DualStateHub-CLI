@@ -274,7 +274,19 @@ dependencies and reference outputs:
   a two-layer NumPy MLP trained with Adam and saved as `.npz` snapshots
   (`framework="custom"`).
 
-Each example supports `--dry-run` for a token-free local check. See the
+Each of those trainers supports `--dry-run` for a token-free local check.
+
+The directory also includes two standalone Flower apps that load their model,
+tokenizer, and dataset snapshots through the DualState Hub SDK and run with
+`flwr run`:
+
+- [Flower quickstart](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/quickstart-ds-hub):
+  a Flower app that trains a BERT-tiny classifier on an IMDB-style dataset.
+- [FlowerTune LLM](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/flowertune-llm-ds-hub):
+  a Flower LoRA SFT app built on `transformers`, `peft`, `trl`, and
+  `bitsandbytes` that can push the final global adapter back to the hub.
+
+See the
 [examples catalogue](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/examples/README.md)
 for setup, commands, and reference metrics.
 
@@ -365,15 +377,7 @@ documented in
 
 ## License
 
-The [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/the-shop/mitnc),
-copyright 2026 Massimo Roberto Scamarcia. This is a source-available license, not
-OSI-approved open source: it grants broad permission to use, modify, and
-distribute the work, while Anthropic, PBC and its affiliates are excluded parties
-and all rights are reserved against them. See the
+Licensed under the [Apache License, Version 2.0](LICENSE), copyright 2026 Massimo
+Roberto Scamarcia. See the
 [LICENSE](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/LICENSE) file
 included with this distribution.
-
-The project moved from Apache-2.0 to MITNC-1.0 in release 0.2.1 because Anthropic
-restricts AI/ML pretraining and research use. MITNC-1.0 excludes Anthropic, PBC and
-its affiliates and reserves all rights against them. The maintainer intends to
-return the project to Apache-2.0 if and when those restrictions are lifted.
