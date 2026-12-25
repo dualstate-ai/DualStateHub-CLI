@@ -264,7 +264,8 @@ learning.
 
 | Command | Meaning |
 | :-- | :-- |
-| `ds_hub run create [--title TEXT] [--mode local\|simulation\|federated] [--framework TEXT] [--base-model NS/NAME[@REV]] [--dataset NS/NAME[@REV]]... [--metadata KEY=VALUE]... [--organization ORG] [--json]` | Create a run in your personal or organization namespace. Dotted metadata keys nest; values parse as JSON when valid. Prints the run id. |
+| `ds_hub run frameworks [--json]` | List the static training framework catalogue served by the hub, including nested federated integrations (`flower`, `nvflare`). |
+| `ds_hub run create [--title TEXT] [--mode local\|simulation\|federated] [--framework TEXT] [--base-model NS/NAME[@REV]] [--dataset NS/NAME[@REV]]... [--metadata KEY=VALUE]... [--organization ORG] [--json]` | Create a run in your personal or organization namespace. `--framework` accepts a catalogue id (`trl`, `pytorch`, `sklearn`, `custom`, `federated`) or the legacy write alias `flower`; the server catalogue stays authoritative. Dotted metadata keys nest; values parse as JSON when valid. Prints the run id. |
 | `ds_hub run list [--scope mine\|joined\|namespace] [--status active\|archived] [--namespace NS] [--limit N] [--json]` | List runs visible to the authenticated account. |
 | `ds_hub run show RUN_ID [--json]` | Show run details, members, and attached checkpoint repo summaries. |
 | `ds_hub run join RUN_ID` | Join a run as a participant (idempotent). |
@@ -290,17 +291,34 @@ the per-upload manifest).
 | :-- | :-- |
 | `--run RUN_ID` | Training run to attach/push to (required). The caller is auto-joined if needed. |
 | `--repo NS/NAME` | Checkpoint repository; created/attached if missing (default: `<run-tail>-<username>` under your namespace). |
-| `--label LABEL` | Upload label matching `^[a-z0-9][a-z0-9._-]{0,63}$` (`main` is reserved). Default: next `round-NNNN` from existing uploads. Labels are immutable and never reused. |
+| `--label LABEL` | Upload label matching `^[a-z0-9][a-z0-9._-]{0,63}$` (`main` is reserved). Default: next `round-NNNN` for federated/simulation runs, next `upload-NNNNNN` for local runs. Labels are immutable and never reused; an existing label is refused with a 409. |
 | `--kind KIND` | Primary artifact kind: `checkpoint`, `config`, `metric`, `log`, or `diagram` (default `checkpoint`). |
 | `--file KIND=PATH` | Declare a file under `LOCAL_DIR` with an explicit kind (repeatable). Without `--file`, files under `LOCAL_DIR` are collected with kind inference from their extension. |
 | `--metrics FILE\|-` | JSON object (or `-` for stdin) copied into the upload manifest metrics. |
+| `--round N` | Round number recorded in the manifest; needed for site-suffixed labels such as `site1-round-0001` so the hub round timeline still orders by round. |
+| `--step N` | Step number recorded in the manifest. |
 | `--tags/--no-tags` | Create the label tag after upload (default on; the OCI push normally creates it). |
 | `--json` | Emit the upload summary as JSON. |
 
 The command writes a root `run.json` and `<label>/manifest.json` (sha256 and byte
 length per file), uploads through the chunked OCI plane at `revision=<label>`, and
 prints the label, repository, and file count. Web-active files (`.html`, `.js`,
-`.svg`, …) are refused; diagrams are PNG/PDF.
+`.svg`, …) are refused; diagrams are PNG/PDF. The `--round` and `--step` values
+are stored in `manifest.json` even when the label does not match `round-NNNN`:
+
+```bash
+# Local run: default label upload-000001, then upload-000002, ...
+ds_hub checkpoint push ./out --run <run-id> --repo alice/pytorch-run --step 250
+
+# Federated site: site-suffixed label with an explicit round for manifest.round
+ds_hub checkpoint push ./round-1 --run <run-id> --repo alice/site1-flare \
+  --label site1-round-0001 --round 1 --step 250
+
+# Inspect the catalogue and resolve legacy flower alias:
+ds_hub run frameworks --json
+ds_hub run create --title "FL" --mode simulation --framework federated \
+  --metadata integration=flower
+```
 
 ### `ds_hub checkpoint pull REPO_ID [--revision REV] [--local-dir DIR]`
 
@@ -311,6 +329,103 @@ Download a checkpoint revision or round label (`--revision round-0001`). Default
 
 List the validated uploads recorded for a checkpoint repository (label, kind, bytes,
 creation time). Checkpoints are not in `ds_hub search`.
+
+## Training framework recipes
+
+Catalogue ids are `trl`, `pytorch`, `sklearn`, `custom`, and `federated` (nested
+`flower` and `nvflare` integrations); `ds_hub run frameworks` prints them. `mode`
+is the authoritative topology: `local`, `simulation` (federated simulation), or
+`federated`. The legacy `--framework flower` write alias keeps working: the server
+stores `framework = "federated"` and sets `metadata.integration = "flower"`. New
+`PyTorch`, `scikit-learn`, and custom uploads can use the `CheckpointReporter`
+Python helper or the CLI directly; existing labels are immutable and a reused
+label is refused with a 409.
+
+### PyTorch
+
+```bash
+ds_hub run create --title "ResNet fine-tune" --mode local --framework pytorch
+ds_hub checkpoint push ./epoch-1 --run <run-id> --repo alice/resnet-run \
+  --step 250 --metrics ./metrics.json
+# default label: upload-000001 (local run)
+```
+
+Create a fresh `LOCAL_DIR` per save epoch and omit `--label` for the next
+`upload-NNNNNN`, or pass `--label epoch-0001`. Each upload writes the metrics
+archive (`history.csv`, `summary.json`, redacted `config.json`) when pushed via
+the Python reporter; CLI uploads carry whichever files you place in `LOCAL_DIR`.
+
+### scikit-learn
+
+```bash
+ds_hub run create --title "Churn model" --mode local --framework sklearn
+ds_hub checkpoint push ./model-out --run <run-id> --repo alice/churn-run \
+  --file checkpoint=model.skops --file config=model_config.json \
+  --metrics ./metrics.json
+```
+
+Prefer `skops`, ONNX, or JSON for portable estimator artifacts. `.joblib`,
+`.pkl`, `.pickle`, `.skops`, and `.onnx` map to the `checkpoint` kind. Scanner
+behaviour is unchanged: uncompressed `.joblib` and pickle files are walked by the
+pickle scanner and clear or flag normally; compressed joblib archives may settle
+as `safe` (`not a pickle`) or `unscanned` depending on the compressor. There is no
+scanner exception for scikit-learn artifacts.
+
+### Custom
+
+```bash
+ds_hub run create --title "Custom trainer" --mode local --framework custom \
+  --metadata trainer=our-trainer --metadata framework_version=1.4.0
+ds_hub checkpoint push ./out --run <run-id> --repo alice/custom-run --step 1000
+```
+
+Keep trainer identity in `metadata.trainer` / `metadata.framework_version`;
+`framework` stays a catalogue id and is immutable on the run.
+
+### Federated: Flower and NVIDIA FLARE
+
+```bash
+ds_hub run create --title "SmolLM2 FL" --mode simulation --framework federated \
+  --metadata integration=flower --metadata rounds=20
+# One checkpoint repo per participant/site; round labels are 1-based:
+ds_hub checkpoint push ./round-0001 --run <run-id> --repo alice/site1-flower \
+  --label round-0001 --file checkpoint=model.pt --metrics ./metrics.json
+ds_hub checkpoint push ./final --run <run-id> --repo alice/site1-flower \
+  --label upload-000001 --step 500
+```
+
+NVIDIA FLARE caveats:
+
+- FLARE `input_model.current_round` is 0-based by default while hub labels such as
+  `round-0001` are 1-based. Map the label explicitly (`round-{flare_round + 1:04d}`)
+  and record `flare_round` in config/metadata so provenance is unambiguous.
+- Multiple FLARE sites pushing to the same repo and label collide because labels
+  are immutable and overwrite is refused. Use one checkpoint repository per site,
+  site-suffixed labels such as `site1-round-0001` with `--round` so
+  `manifest.round` still orders the hub timeline, or a single server-side uploader:
+
+```bash
+ds_hub checkpoint push ./round-1 --run <run-id> --repo alice/site1-flare \
+  --label site1-round-0001 --round 1 --file checkpoint=model.pt \
+  --file metric=history.csv --file metric=summary.json
+```
+
+- The hub viewer reads `<label>/history.csv` and `summary.json`; FLARE's native
+  `metrics_summary.json` and `round_metrics.jsonl` are not parsed. Upload
+  hub-compatible files (the Python reporter writes them) or attach the FLARE files
+  as metric/log artifacts for archiving.
+- Default FLARE recipes overwrite `FL_global_model.pt` every round and do not keep
+  immutable per-round global checkpoints; start with client-local per-round uploads
+  or downloaded final artifacts, and use a server-side persistor/event listener to
+  snapshot and push the global model per round if needed.
+- `nvflare.client.hf.patch(trainer)` can write trainer checkpoints under the output
+  directory, but it has no DeepSpeed/FSDP support, no `load_best_model_at_end=True`,
+  one patched trainer per process, and `save_total_limit` rotation; upload each
+  round before rotation. In Python, use `CheckpointReporter(..., background=True)`
+  so hub uploads stay off the training critical path.
+
+See [PYTHON_SDK_GUIDE.md](PYTHON_SDK_GUIDE.md) for complete PyTorch, scikit-learn,
+custom, Flower, and NVIDIA FLARE code examples.
 
 ## `ds_hub verify`
 

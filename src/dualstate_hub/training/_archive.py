@@ -8,57 +8,24 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
+
+from dualstate_hub._redaction import redact_secrets, redact_text
+
+__all__ = [
+    "build_metrics_files",
+    "build_summary",
+    "json_bytes",
+    "is_scalar",
+    "merge_history",
+    "redact_secrets",
+    "redact_text",
+    "render_history_csv",
+    "scalars_from_logs",
+    "system_rows",
+]
 
 _SYSTEM_KEY_RE = re.compile(r"(memory|vram|cpu|gpu|temp|power|util)", re.IGNORECASE)
-_SECRET_KEY_MARKERS = (
-    "secret",
-    "password",
-    "passwd",
-    "credential",
-    "authorization",
-    "private_key",
-    "api_key",
-    "apikey",
-    "access_key",
-)
-_SAFE_TOKEN_PREFIXES = (
-    "eos",
-    "bos",
-    "pad",
-    "unk",
-    "sep",
-    "cls",
-    "mask",
-    "decoder_start",
-    "forced_eos",
-    "additional_special",
-    "special",
-)
-
-
-def _is_secret_key(key: str) -> bool:
-    normalized = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
-    if any(marker in normalized for marker in _SECRET_KEY_MARKERS):
-        return True
-    if "tokenizer" in normalized or normalized.endswith(("_token_id", "_token_ids", "_tokens")):
-        return False
-    if "token" not in normalized.split("_"):
-        return False
-    return not any(normalized.startswith(f"{prefix}_") for prefix in _SAFE_TOKEN_PREFIXES)
-
-
-def redact_secrets(value: Any) -> Any:
-    """Recursively replace values under secret-like keys with ``<REDACTED>``."""
-    if isinstance(value, Mapping):
-        redacted: dict[str, Any] = {}
-        for key, item in value.items():
-            key_str = str(key)
-            redacted[key_str] = "<REDACTED>" if _is_secret_key(key_str) else redact_secrets(item)
-        return redacted
-    if isinstance(value, (list, tuple, set)):
-        return [redact_secrets(item) for item in value]
-    return value
 
 
 def is_scalar(value: object) -> bool:
@@ -181,9 +148,15 @@ def system_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return extracted
 
 
+def _json_default(value: Any) -> str:
+    return redact_text(str(value))
+
+
 def json_bytes(payload: Any) -> bytes:
     """Serialize JSON deterministically with a trailing newline."""
-    return (json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n").encode("utf-8")
+    return (json.dumps(payload, indent=2, sort_keys=True, default=_json_default) + "\n").encode(
+        "utf-8"
+    )
 
 
 def build_metrics_files(
@@ -195,18 +168,21 @@ def build_metrics_files(
     log_text: str | None = None,
 ) -> dict[str, tuple[str, bytes]]:
     """Return ``{relative_path: (artifact_kind, content_bytes)}`` for an upload."""
+    safe_rows = [cast(dict[str, Any], redact_secrets(dict(row))) for row in rows]
+    safe_final = cast(dict[str, Any], redact_secrets(dict(final))) if final is not None else None
+    safe_config = cast(dict[str, Any], redact_secrets(dict(config or {})))
     files: dict[str, tuple[str, bytes]] = {
-        "history.csv": ("metric", render_history_csv(rows).encode("utf-8")),
+        "history.csv": ("metric", render_history_csv(safe_rows).encode("utf-8")),
         "summary.json": (
             "metric",
-            json_bytes(build_summary(rows, final=final, runtime_seconds=runtime_seconds)),
+            json_bytes(build_summary(safe_rows, final=safe_final, runtime_seconds=runtime_seconds)),
         ),
-        "config.json": ("config", json_bytes(dict(config or {}))),
+        "config.json": ("config", json_bytes(safe_config)),
     }
-    samples = system_rows(rows)
+    samples = system_rows(safe_rows)
     if samples:
         lines = "".join(json.dumps(row, sort_keys=True) + "\n" for row in samples)
         files["system.jsonl"] = ("log", lines.encode("utf-8"))
     if log_text:
-        files["train.log"] = ("log", log_text.encode("utf-8"))
+        files["train.log"] = ("log", redact_text(log_text).encode("utf-8"))
     return files

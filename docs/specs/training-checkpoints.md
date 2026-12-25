@@ -80,27 +80,48 @@ reuses a label is refused.
 - Uploads use the chunked OCI plane (`/v2/checkpoints/<ns>/<name>/...`) or the
   API commit route; downloads resolve to direct presigned object-store redirects.
 
+## Framework catalogue (registry, D25)
+
+- Static registry catalogue ids: `trl`, `pytorch`, `sklearn`, `custom`,
+  `federated` (the last carries nested integrations `flower` and `nvflare`).
+  Served authenticated at `GET /api/training-runs/frameworks` (SDK
+  `api.list_training_frameworks()`, CLI `ds_hub run frameworks [--json]`) and
+  publicly at `GET /api/training/frameworks`. The client does not hardcode the
+  list; the server catalogue is authoritative.
+- `POST /api/training-runs` accepts the legacy `flower` alias, stores
+  `framework = "federated"` and sets `metadata.integration = "flower"` when it
+  was used. Existing production runs are discarded, so stored payloads are not
+  normalized.
+- Default kind by suffix includes `.joblib`, `.pkl`, `.pickle`, `.skops` and
+  `.onnx` as `checkpoint`.
+
 ## SDK
 
-`DualStateApi` adds `create_training_run`, `list_training_runs`,
-`iter_training_runs`, `get_training_run`, `update_training_run`,
-`archive_training_run`, `delete_training_run`, `join_training_run`,
-`leave_training_run`, `training_run_members`, `remove_training_run_member`,
-`attach_checkpoint_repo`, `detach_checkpoint_repo`, `create_checkpoint_repo`,
-`create_repo(..., run_id=...)`, `list_checkpoints`, `iter_checkpoints`,
-`push_checkpoint`, `list_checkpoint_uploads`, and `download_checkpoint`.
+`DualStateApi` adds `list_training_frameworks`, `create_training_run`,
+`list_training_runs`, `iter_training_runs`, `get_training_run`,
+`update_training_run`, `archive_training_run`, `delete_training_run`,
+`join_training_run`, `leave_training_run`, `training_run_members`,
+`remove_training_run_member`, `attach_checkpoint_repo`, `detach_checkpoint_repo`,
+`create_checkpoint_repo`, `create_repo(..., run_id=...)`, `list_checkpoints`,
+`iter_checkpoints`, `push_checkpoint`, `list_checkpoint_uploads`, and
+`download_checkpoint`.
 
 `push_checkpoint(run_id, *, local_dir, files=None, repo=None, label=None,
-kind="checkpoint", metrics=None, artifacts=None, namespace=None, tag=True)`:
+kind="checkpoint", metrics=None, artifacts=None, namespace=None, tag=True,
+round=None, step=None)`:
 
 1. reads the run (and its refs);
 2. resolves the repo (`namespace/name`, or `<run-tail>-<username>` under the
    caller's namespace), creating and attaching it with `exists_ok`;
-3. builds `<label>/manifest.json` (explicit `artifacts` path→kind map, otherwise
-   extension defaults; sha256/bytes; metrics) and the root `run.json`;
-4. uploads through the chunked OCI `upload_folder` at `revision=<label>` (the
+3. when `label` is omitted, picks the next `round-NNNN` only when
+   `run.mode in ("federated", "simulation")` and the next `upload-NNNNNN` when the
+   run is local; an explicit label must not already exist (409);
+4. builds `<label>/manifest.json` (explicit `artifacts` path→kind map, otherwise
+   extension defaults; sha256/bytes; metrics; explicit `round`/`step` override
+   label-inferred values) and the root `run.json`;
+5. uploads through the chunked OCI `upload_folder` at `revision=<label>` (the
    registry materializes the commit and creates `refs/tags/<label>`);
-5. ensures the tag exists and returns `CheckpointUpload`.
+6. ensures the tag exists and returns `CheckpointUpload`.
 
 Errors: `TrainingRunNotFound` (a `RepositoryNotFoundError`) and
 `CheckpointManifestError` (a `ValidationError`, raised for refused labels,
@@ -109,27 +130,60 @@ manifests, and 409 conflicts).
 ## CLI
 
 ```text
+ds_hub run frameworks [--json]
 ds_hub run create|list|show|join|leave|members|remove|attach|detach|archive|delete
 ds_hub checkpoint push LOCAL_DIR --run RUN_ID [--repo NS/NAME] [--label LABEL]
                         [--kind KIND] [--file KIND=PATH]... [--metrics FILE|-]
-                        [--tags/--no-tags] [--json]
+                        [--round N] [--step N] [--tags/--no-tags] [--json]
 ds_hub checkpoint pull REPO_ID [--revision REV] [--local-dir DIR]
 ds_hub checkpoint uploads REPO_ID [--json]
 ```
+
+`ds_hub run create --framework` accepts a catalogue id (`trl`, `pytorch`,
+`sklearn`, `custom`, `federated`) or the legacy alias `flower`; no Typer choices
+are hardcoded. `ds_hub checkpoint push --round` / `--step` populate
+`manifest.round` / `manifest.step` for labels that do not encode them (for
+example `site1-round-0001`).
 
 `ds_hub search` stays `models|datasets|containers`; checkpoints are unindexed and
 the run page / `checkpoint uploads` is the listing.
 
 ## Trainer hooks (`dualstate_hub.training`)
 
-The package imports no training library at module load. Install
+The package imports no training library at module load; importing
+`dualstate_hub` or `dualstate_hub.training` never pulls in `torch`,
+`transformers`, `sklearn`, or other trainer stacks. Install
 `dualstate-hub[trainers]` for `transformers`.
 
+- `CheckpointReporter(api=None, *, run_id=None, repo=None, framework=None,
+  mode="local", label_prefix=None, artifacts=None, metrics_source=None,
+  namespace=None, metadata=None, config=None, fail_on_error=False,
+  background=False)` is the transformer-free reporter for PyTorch,
+  scikit-learn, custom, and federated loops.
+  - `framework` and `mode` are first-class; `label_prefix` defaults from the mode
+    (`round` for `federated`/`simulation`, `upload` for `local`). With the default
+    label prefix, `save()` delegates label selection to `push_checkpoint`'s
+    mode-aware default; an explicit prefix resolves the next `<prefix>-NNNN` from
+    existing uploads.
+  - `log(scalars, step=None, epoch=None)` buffers finite numeric scalars keyed by
+    step (auto-incrementing when omitted).
+  - `save(files=None, *, label=None, round=None, step=None, metrics=None,
+    config=None, log_text=None)` stages `history.csv`, `summary.json`, redacted
+    `config.json`, optional `system.jsonl`/`train.log`, saved files under
+    `saved/`, and declared artifacts under `extra/`, then calls `push_checkpoint`.
+  - `finish()` joins pending background upload futures; `__enter__`/`__exit__`
+    call it on exit. `wait()`/`drain_errors()` mirror the callback helpers.
+  - Failures are logged and collected on `reporter.errors` unless
+    `fail_on_error=True`.
 - `DualStateCheckpointCallback(api=None, *, run_id=None, repo=None,
-  label_prefix="round", every_n_rounds=None, every_n_steps=None,
-  upload_on_save=True, artifacts=None, metrics_source=None, namespace=None,
-  metadata=None, fail_on_error=False, background=False)` returns a
-  `transformers.TrainerCallback` subclass instance.
+  framework=None, mode=None, label_prefix=None, every_n_rounds=None,
+  every_n_steps=None, upload_on_save=True, artifacts=None, metrics_source=None,
+  namespace=None, metadata=None, fail_on_error=False, background=False)` returns
+  a `transformers.TrainerCallback` subclass instance that wraps a
+  `CheckpointReporter` instead of duplicating merge/label/flush logic. When it
+  auto-creates a run it defaults `framework="trl"` (unless `framework` or
+  `metadata["framework"]` is given) and resolves `mode` from the argument or
+  `metadata["mode"]` (default `local`).
 - Hooks: `on_train_begin` captures training args and model config; `on_log`
   buffers finite scalar entries keyed by step/epoch; `on_evaluate`/`on_epoch_end`
   flush at round boundaries; `on_save` records the saved checkpoint directory and
@@ -141,12 +195,65 @@ The package imports no training library at module load. Install
   `trainer.args.report_to` plus `sys.modules` only.
 - End-of-run metrics archive uploaded with each round: `history.csv` (metric),
   `summary.json` (metric), `config.json` (config), optional `system.jsonl` (log)
-  and `train.log` (log). Secret-like keys in `config.json` are recursively replaced
-  with `<REDACTED>`, and `system.jsonl` is emitted only when at least one row
-  carries a resource metric. The hub stores these files; rendering graphs from them
-  later is a server-side feature outside 0.3.1.
+  and `train.log` (log). Credential-like keys (including camelCase and plural
+  forms such as `hub_token`, `access_tokens`, `wandb_api_key`) and
+  credential-shaped values (provider token prefixes, private keys, JWTs, bearer or
+  URL query credentials, and high-entropy secret strings) are replaced with
+  `<REDACTED>` in `config.json`, history/summary rows, manifest metrics, and
+  `train.log`. Model and training parameters that merely mention tokens
+  (`image_token_index`, `max_new_tokens`, `tokenizer_class`, ...) and numeric
+  token metrics (`mean_token_accuracy`, `token_entropy`, `token_healing`, ...)
+  are preserved, and `system.jsonl` is emitted only when at least one row carries
+  a resource metric. Files copied from `saved/` (the checkpoint directory) and
+  `extra/` (declared artifacts) are uploaded byte for byte; the exceptions are
+  credential-named files in `saved/` (`training_args.bin`, `.env`, `.env.*`,
+  `.netrc`, `.git-credentials`, `.htpasswd`, `credentials.json`,
+  `secrets.json`, `id_rsa*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`), which are
+  skipped because `transformers.Trainer` pickles the raw `hub_token` into
+  `training_args.bin`, and UTF-8 text files uploaded with kind `log`, which are
+  passed through `redact_text` before staging. The hub stores these files;
+  rendering graphs from them later is a server-side feature outside 0.3.1.
 - Failures are logged and collected on `callback.errors` without aborting the
   training loop unless `fail_on_error=True`. `background=True` submits uploads on
-  a worker thread; `callback.wait()` joins pending uploads.
-- Manual training loops call `push_checkpoint` at each round boundary with a fresh
-  label; see `docs/PYTHON_SDK_GUIDE.md` for the recipe.
+  a worker thread; `callback.wait()` / `reporter.finish()` join pending uploads.
+
+## Framework recipes
+
+- **PyTorch (`pytorch`)**: plain PyTorch, Accelerate, or Lightning loops use
+  `CheckpointReporter` (`log` at each step/epoch, `save(files=out_dir, round=...,
+  step=...)` at save boundaries) or call `push_checkpoint` directly. Local runs
+  default to `upload-NNNNNN` labels.
+- **scikit-learn (`sklearn`)**: use `skops`, ONNX, or JSON where practical for
+  fitted estimators/config/metrics. `.joblib`, `.pkl`, `.pickle`, `.skops`, and
+  `.onnx` default to kind `checkpoint`. Uncompressed `.joblib`/pickle files are
+  walked by the scanner and clear or flag normally; compressed joblib archives may
+  settle as `safe` with detail `not a pickle` (zlib, lzma) or `unscanned` (bz2)
+  depending on the compressor. No scanner exception is added.
+- **Custom (`custom`)**: keep `framework` immutable and store free-form trainer
+  identity in `metadata.trainer` and `metadata.framework_version`; upload through
+  the reporter or `ds_hub checkpoint push`.
+- **Federated (`federated`)**: `mode` is authoritative. Runs use `mode="simulation"`
+  (federated simulation) or `mode="federated"`. One checkpoint repository per
+  participant/site is the simplest collision-free layout; labels are immutable and
+  overwrite is refused (409).
+  - **Flower**: push each round's checkpoint and metrics with fresh `round-NNNN`
+    labels (or omit the label for the next round). Legacy `--framework flower`
+    normalizes to `federated` + `metadata.integration="flower"`.
+  - **NVIDIA FLARE**: `input_model.current_round` is 0-based while hub labels such
+    as `round-0001` are 1-based; map the label explicitly and record
+    `flare_round` in config/metadata. Multiple sites pushing to the same repo and
+    label collide: use one checkpoint repo per site or site-suffixed labels such
+    as `site1-round-0001` with explicit `round=`/`--round` so `manifest.round`
+    still orders the hub timeline. The hub viewer reads `<label>/history.csv` and
+    `summary.json`; FLARE `metrics_summary.json` and `round_metrics.jsonl` are not
+    parsed by the current chart parser. Default FLARE recipes overwrite
+    `FL_global_model.pt` each round rather than keeping per-round global
+    checkpoints; use client-local per-round uploads or a server-side
+    persistor/event listener to snapshot the global model, and keep uploads off
+    the training critical path (`background=True`). `nvflare.client.hf.patch`
+    writes trainer checkpoints with limits (no DeepSpeed/FSDP, no
+    `load_best_model_at_end=True`, one patched trainer per process,
+    `save_total_limit` rotation), so upload each round before rotation.
+
+See `docs/PYTHON_SDK_GUIDE.md` and `docs/CLI_REFERENCE.md` for full PyTorch,
+scikit-learn, custom, Flower, and NVIDIA FLARE examples.

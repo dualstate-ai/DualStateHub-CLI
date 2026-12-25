@@ -16,6 +16,7 @@ from dualstate_hub import (
 )
 from dualstate_hub.api import _split_repo_id
 from dualstate_hub.checkpoint import (
+    DEFAULT_KIND_BY_SUFFIX,
     build_run_manifest,
     build_upload_manifest,
     collect_checkpoint_files,
@@ -175,6 +176,8 @@ def test_manifest_helpers_and_validation(tmp_path: Path) -> None:
 
     assert next_round_label([]) == "round-0001"
     assert next_round_label(["round-0001", "round-0004", "other"]) == "round-0005"
+    for suffix in (".joblib", ".pkl", ".pickle", ".skops", ".onnx"):
+        assert DEFAULT_KIND_BY_SUFFIX[suffix] == "checkpoint"
 
     weights = tmp_path / "weights.safetensors"
     weights.write_bytes(b"abc123")
@@ -194,6 +197,25 @@ def test_manifest_helpers_and_validation(tmp_path: Path) -> None:
     assert manifest.round == 1
     assert manifest.metrics == {"loss": 1.2, "name": "run"}
     assert manifest.files[0].sha256 == digest
+
+    redacted_manifest = build_upload_manifest(
+        "round-0001",
+        [
+            CheckpointFile(
+                path="round-0001/weights.safetensors", kind="checkpoint", bytes=6, sha256=digest
+            )
+        ],
+        metrics={
+            "hub_token": "not-a-real-token",
+            "tokens_per_second": 125.0,
+            "note": "hf_" + "abcdefghijklmnopqrstuvwxyzabcdefgh",
+        },
+    )
+    assert redacted_manifest.metrics == {
+        "hub_token": "<REDACTED>",
+        "tokens_per_second": 125.0,
+        "note": "<REDACTED>",
+    }
 
     with pytest.raises(CheckpointManifestError):
         build_upload_manifest(
@@ -245,6 +267,7 @@ def _push_handler(
     calls: list[tuple[str, str, object]],
     *,
     existing_summary: dict | None = None,
+    run_mode: str = "simulation",
 ) -> httpx.MockTransport:
     uploads: dict[str, bytearray] = {}
     state = {"n": 0, "tags": []}
@@ -311,7 +334,7 @@ def _push_handler(
             if path == "/api/whoami-v2":
                 return httpx.Response(200, json={"name": "alice"})
             if path == f"/api/training-runs/{RUN_ID}":
-                return httpx.Response(200, json=_run_payload())
+                return httpx.Response(200, json=_run_payload(mode=run_mode))
             if path == "/api/checkpoints/alice/ckpt":
                 if existing_summary is None:
                     return httpx.Response(404, json={"detail": "Repository not found"})
@@ -461,6 +484,126 @@ def test_push_checkpoint_uses_next_label_and_rejects_reuse(tmp_path: Path) -> No
             repo="alice/ckpt",
             label="round-0001",
         )
+
+
+def _pushed_manifest(manifests: dict[str, dict], blobs: dict[str, bytes], label: str) -> dict:
+    titles = {
+        layer["annotations"]["org.opencontainers.image.title"]: blobs[layer["digest"]]
+        for layer in manifests[label]["layers"]
+    }
+    return json.loads(titles[f"{label}/manifest.json"].decode())
+
+
+def test_push_checkpoint_local_mode_defaults_to_upload_labels(tmp_path: Path) -> None:
+    (tmp_path / "model.pt").write_bytes(b"weights")
+    manifests: dict[str, dict] = {}
+    blobs: dict[str, bytes] = {}
+    calls: list[tuple[str, str, object]] = []
+    api = DualStateApi(
+        token="dshub_test",
+        transport=_push_handler(manifests, blobs, calls, run_mode="local"),
+    )
+    upload = api.push_checkpoint(
+        RUN_ID,
+        local_dir=tmp_path,
+        artifacts={"model.pt": "checkpoint"},
+        repo="alice/ckpt",
+    )
+    assert upload.label == "upload-000001"
+    assert upload.round is None
+    manifest = _pushed_manifest(manifests, blobs, "upload-000001")
+    assert manifest["label"] == "upload-000001"
+    assert manifest.get("round") is None
+
+    existing = {
+        "valid": True,
+        "run_id": RUN_ID,
+        "uploads": [{"label": "upload-000001", "kind": "checkpoint"}],
+        "latest_label": "upload-000001",
+    }
+    second_manifests: dict[str, dict] = {}
+    second_blobs: dict[str, bytes] = {}
+    second_api = DualStateApi(
+        token="dshub_test",
+        transport=_push_handler(
+            second_manifests,
+            second_blobs,
+            [],
+            existing_summary=existing,
+            run_mode="local",
+        ),
+    )
+    second = second_api.push_checkpoint(
+        RUN_ID,
+        local_dir=tmp_path,
+        artifacts={"model.pt": "checkpoint"},
+        repo="alice/ckpt",
+    )
+    assert second.label == "upload-000002"
+
+
+def test_push_checkpoint_explicit_round_for_site_suffixed_labels(tmp_path: Path) -> None:
+    (tmp_path / "model.pt").write_bytes(b"weights")
+    manifests: dict[str, dict] = {}
+    blobs: dict[str, bytes] = {}
+    calls: list[tuple[str, str, object]] = []
+    api = DualStateApi(
+        token="dshub_test",
+        transport=_push_handler(manifests, blobs, calls, run_mode="simulation"),
+    )
+    upload = api.push_checkpoint(
+        RUN_ID,
+        local_dir=tmp_path,
+        artifacts={"model.pt": "checkpoint"},
+        repo="alice/ckpt",
+        label="site1-round-0001",
+        round=3,
+        step=50,
+    )
+    assert upload.label == "site1-round-0001"
+    assert upload.round == 3
+    assert upload.step == 50
+    manifest = _pushed_manifest(manifests, blobs, "site1-round-0001")
+    assert manifest["round"] == 3
+    assert manifest["step"] == 50
+
+
+def test_list_training_frameworks_reads_catalogue() -> None:
+    catalogue = [
+        {
+            "id": "trl",
+            "name": "Hugging Face transformers + TRL",
+            "description": "callback",
+            "attribution": "DualState Hub",
+            "links": [{"label": "TRL", "url": "https://huggingface.co/docs/trl"}],
+        },
+        {
+            "id": "federated",
+            "name": "Federated learning",
+            "description": "federated",
+            "attribution": "DualState Hub",
+            "links": [],
+            "integrations": [
+                {
+                    "id": "flower",
+                    "name": "Flower",
+                    "description": "flower",
+                    "attribution": "Flower Labs",
+                    "links": [{"label": "Flower", "url": "https://flower.ai/docs/framework/"}],
+                }
+            ],
+        },
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/api/training-runs/frameworks":
+            return httpx.Response(200, json=catalogue)
+        return httpx.Response(404, json={"detail": "unhandled"})
+
+    api = DualStateApi(token="dshub_test", transport=httpx.MockTransport(handler))
+    entries = api.list_training_frameworks()
+    assert [entry["id"] for entry in entries] == ["trl", "federated"]
+    assert entries[1]["integrations"][0]["id"] == "flower"
 
 
 def test_list_checkpoint_uploads_parses_summary() -> None:

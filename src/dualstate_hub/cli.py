@@ -976,11 +976,42 @@ def _print_run(run: Any, *, verbose: bool = False) -> None:
             )
 
 
+@runs_app.command("frameworks")
+def run_frameworks(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List the training framework catalogue supported by the hub."""
+    try:
+        with _api() as api:
+            frameworks = api.list_training_frameworks()
+        if json_output:
+            _emit_json(frameworks)
+            return
+        for entry in frameworks:
+            framework_id = entry.get("id") or ""
+            name = entry.get("name") or ""
+            description = entry.get("description") or ""
+            typer.echo(f"{framework_id}\t{name}\t{description}")
+            for integration in entry.get("integrations") or []:
+                if not isinstance(integration, dict):
+                    continue
+                integration_id = integration.get("id") or ""
+                integration_name = integration.get("name") or ""
+                integration_description = integration.get("description") or ""
+                typer.echo(f"  {integration_id}\t{integration_name}\t{integration_description}")
+    except DualStateHubError as exc:
+        _handle_error(exc)
+
+
 @runs_app.command("create")
 def run_create(
     title: str | None = typer.Option(None, "--title", help="Human title for the run."),
     mode: str = typer.Option("local", "--mode", help="local, simulation, or federated."),
-    framework: str | None = typer.Option(None, "--framework", help="Framework name (e.g. flower)."),
+    framework: str | None = typer.Option(
+        None,
+        "--framework",
+        help=("Catalogue id (trl, pytorch, sklearn, custom, federated) or legacy alias (flower)."),
+    ),
     base_model: str | None = typer.Option(
         None, "--base-model", help="Base model ref as namespace/name[@revision]."
     ),
@@ -1183,7 +1214,12 @@ def checkpoint_push(
     run_id: str = typer.Option(..., "--run", help="Training run id (run_...)."),
     repo: str | None = typer.Option(None, "--repo", help="Checkpoint repo (namespace/name)."),
     label: str | None = typer.Option(
-        None, "--label", help="Upload label (default: next round-NNNN)."
+        None,
+        "--label",
+        help=(
+            "Upload label (default: next round-NNNN for federated/simulation runs, "
+            "upload-NNNNNN for local runs)."
+        ),
     ),
     kind: str = typer.Option("checkpoint", "--kind", help="Primary artifact kind."),
     file_kinds: list[str] | None = typer.Option(
@@ -1192,6 +1228,12 @@ def checkpoint_push(
     metrics_file: str | None = typer.Option(
         None, "--metrics", help="JSON object file (or - for stdin) for manifest metrics."
     ),
+    round_number: int | None = typer.Option(
+        None,
+        "--round",
+        help="Round number recorded in the manifest (for site-suffixed labels).",
+    ),
+    step: int | None = typer.Option(None, "--step", help="Step number recorded in the manifest."),
     tags: bool = typer.Option(True, "--tags/--no-tags", help="Create the label tag after upload."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:
@@ -1209,6 +1251,8 @@ def checkpoint_push(
                 kind=kind,
                 metrics=metrics,
                 artifacts=artifacts,
+                round=round_number,
+                step=step,
                 tag=tags,
             )
         if json_output:
