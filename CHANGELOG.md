@@ -2,6 +2,37 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.4.2
+
+### Training SDK
+
+- Added optional `primary_metric` and `metric_meta` fields to
+  `UploadManifest`, `CheckpointUpload`, `build_upload_manifest`,
+  `stage_checkpoint_upload`, `push_checkpoint`, `CheckpointReporter`, and
+  `DualStateCheckpointCallback`. Unset or empty values are omitted from the
+  serialized manifest, old manifests remain valid, and `metric_meta` bypasses
+  secret-key redaction.
+- `.npz` files now infer the `checkpoint` kind.
+
+### CLI
+
+- Added `--primary-metric` and `--metric-meta` to `ds_hub checkpoint push`.
+
+### Examples
+
+- Replaced the catalogue with canonical examples: full-MNIST `pytorch-mnist`
+  (10 epochs, 3 uploads, `val_accuracy=0.9783`), `sklearn-digits` on a
+  committed frozen split (20 epochs, 4 uploads, `val_accuracy=0.9750`), and the
+  NumPy `custom-mnist-mlp` (10 epochs, 4 uploads, `val_accuracy=0.9825`).
+- Added pinned NumPy to the `custom` dependency group in
+  `examples/pyproject.toml` and `examples/uv.lock`.
+
+### Documentation
+
+- Documented the manifest metric contract and canonical metric keys.
+- Documented the shared Flower and NVIDIA FLARE reporter/CLI interface and the
+  native FLARE metric-file fallback.
+
 ## 0.4.1
 
 ### Training SDK

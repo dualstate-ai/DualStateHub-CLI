@@ -56,6 +56,8 @@ class _FakeApi:
             "round": kwargs.get("round"),
             "step": kwargs.get("step"),
             "metrics": dict(kwargs.get("metrics") or {}),
+            "primary_metric": kwargs.get("primary_metric"),
+            "metric_meta": kwargs.get("metric_meta"),
             "artifacts": dict(kwargs.get("artifacts") or {}),
             "files": sorted(
                 p.relative_to(local_dir).as_posix() for p in local_dir.rglob("*") if p.is_file()
@@ -201,6 +203,36 @@ def test_reporter_metrics_override_and_log_text(tmp_path: Path) -> None:
     snapshot = api.pushes[0][1]
     assert snapshot["metrics"] == {"custom": 1.5}
     assert snapshot["contents"]["train.log"] == "train finished\n"
+
+
+def test_reporter_passes_primary_metric_and_metric_meta_with_overrides() -> None:
+    api = _FakeApi()
+    meta = {
+        "mean_token_accuracy": {
+            "label": "Token accuracy",
+            "role": "accuracy",
+            "split": "train",
+            "direction": "higher",
+        }
+    }
+    reporter = CheckpointReporter(
+        api,
+        run_id="run_x",
+        repo="alice/ckpt",
+        primary_metric="val_accuracy",
+        metric_meta=meta,
+    )
+    reporter.log({"loss": 1.0, "val_accuracy": 0.9}, step=1)
+    reporter.save()
+    snapshot = api.pushes[0][1]
+    assert snapshot["primary_metric"] == "val_accuracy"
+    assert snapshot["metric_meta"] == meta
+
+    override_meta = {"val_accuracy": {"role": "accuracy", "split": "val", "direction": "higher"}}
+    reporter.save(primary_metric="val_loss", metric_meta=override_meta)
+    snapshot = api.pushes[1][1]
+    assert snapshot["primary_metric"] == "val_loss"
+    assert snapshot["metric_meta"] == override_meta
 
 
 def test_reporter_context_manager_joins_background_uploads(tmp_path: Path) -> None:

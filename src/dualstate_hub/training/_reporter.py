@@ -164,6 +164,8 @@ class CheckpointReporter:
         namespace: str | None = None,
         metadata: dict[str, Any] | None = None,
         config: dict[str, Any] | None = None,
+        primary_metric: str | None = None,
+        metric_meta: dict[str, dict[str, Any]] | None = None,
         fail_on_error: bool = False,
         background: bool = False,
     ) -> None:
@@ -179,6 +181,8 @@ class CheckpointReporter:
         self.namespace = namespace
         self.metadata: dict[str, Any] = dict(metadata or {})
         self.config: dict[str, Any] = dict(config or {})
+        self.primary_metric = primary_metric
+        self.metric_meta = dict(metric_meta) if metric_meta else None
         self.fail_on_error = fail_on_error
         self.background = background
 
@@ -330,6 +334,8 @@ class CheckpointReporter:
         metrics: Mapping[str, Any] | None = None,
         config: Mapping[str, Any] | None = None,
         log_text: str | None = None,
+        primary_metric: str | None = None,
+        metric_meta: dict[str, dict[str, Any]] | None = None,
     ) -> Any | None:
         """Stage and upload one archive: metrics files, optional saved files and artifacts."""
         self._saves += 1
@@ -389,6 +395,10 @@ class CheckpointReporter:
                 "repo": self.repo,
                 "label": chosen_label,
                 "metrics": upload_metrics,
+                "primary_metric": (
+                    primary_metric if primary_metric is not None else self.primary_metric
+                ),
+                "metric_meta": metric_meta if metric_meta is not None else self.metric_meta,
                 "artifacts": kinds,
                 "namespace": self.namespace,
                 "round": round,

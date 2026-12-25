@@ -33,6 +33,27 @@ KINDS = frozenset({"checkpoint", "config", "metric", "log", "diagram"})
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 RESERVED_LABELS = frozenset({"main"})
 METRICS_MAX_BYTES = 32 * 1024
+METRIC_META_MAX_BYTES = 16 * 1024
+METRIC_META_MAX_ENTRIES = 64
+PRIMARY_METRIC_MAX = 128
+METRIC_ROLES = frozenset(
+    {
+        "loss",
+        "accuracy",
+        "f1",
+        "precision",
+        "recall",
+        "r2",
+        "perplexity",
+        "rate",
+        "count",
+        "time",
+        "other",
+    }
+)
+METRIC_SPLITS = frozenset({"train", "val", "test"})
+METRIC_DIRECTIONS = frozenset({"lower", "higher", "neutral"})
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 DEFAULT_KIND_BY_SUFFIX = {
     ".safetensors": "checkpoint",
@@ -46,6 +67,7 @@ DEFAULT_KIND_BY_SUFFIX = {
     ".pkl": "checkpoint",
     ".pickle": "checkpoint",
     ".skops": "checkpoint",
+    ".npz": "checkpoint",
     ".onnx": "checkpoint",
     ".json": "config",
     ".yaml": "config",
@@ -147,6 +169,71 @@ def _clean_metrics(metrics: dict[str, object] | None) -> dict[str, object]:
     return sanitized
 
 
+def clean_primary_metric(value: str | None) -> str | None:
+    """Validate the optional ``primary_metric`` field; blank values are omitted."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise CheckpointManifestError("manifest primary_metric must be a string or null")
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if len(trimmed) > PRIMARY_METRIC_MAX:
+        raise CheckpointManifestError("manifest primary_metric exceeds 128 characters")
+    if _CONTROL_CHARS.search(trimmed):
+        raise CheckpointManifestError("manifest primary_metric must not contain control characters")
+    return trimmed
+
+
+def clean_metric_meta(
+    meta: dict[str, dict[str, object]] | None,
+) -> dict[str, dict[str, object]] | None:
+    """Validate ``metric_meta`` without secret redaction; empty values are omitted."""
+    if meta is None:
+        return None
+    if not isinstance(meta, dict):
+        raise CheckpointManifestError("manifest metric_meta must be an object or null")
+    if not meta:
+        return None
+    if len(meta) > METRIC_META_MAX_ENTRIES:
+        raise CheckpointManifestError("manifest metric_meta has more than 64 entries")
+    if len(json.dumps(meta, separators=(",", ":")).encode("utf-8")) > METRIC_META_MAX_BYTES:
+        raise CheckpointManifestError("manifest metric_meta exceeds 16 KiB")
+    allowed = {"label", "role", "split", "direction"}
+    for key, entry in meta.items():
+        if not isinstance(key, str) or not key.strip() or len(key) > 128:
+            raise CheckpointManifestError(
+                "manifest metric_meta keys must be non-empty strings up to 128"
+            )
+        if not isinstance(entry, dict):
+            raise CheckpointManifestError(f"manifest metric_meta['{key}'] must be an object")
+        unknown = sorted(set(entry) - allowed)
+        if unknown:
+            raise CheckpointManifestError(
+                f"manifest metric_meta['{key}'] has unknown field '{unknown[0]}'"
+            )
+        label = entry.get("label")
+        if label is not None:
+            if not isinstance(label, str) or not label.strip():
+                raise CheckpointManifestError(
+                    f"manifest metric_meta['{key}'].label must be a non-empty string"
+                )
+            if len(label) > 64:
+                raise CheckpointManifestError(
+                    f"manifest metric_meta['{key}'].label exceeds 64 characters"
+                )
+        role = entry.get("role")
+        if role is not None and role not in METRIC_ROLES:
+            raise CheckpointManifestError(f"manifest metric_meta['{key}'].role is invalid")
+        split = entry.get("split")
+        if split is not None and split not in METRIC_SPLITS:
+            raise CheckpointManifestError(f"manifest metric_meta['{key}'].split is invalid")
+        direction = entry.get("direction")
+        if direction is not None and direction not in METRIC_DIRECTIONS:
+            raise CheckpointManifestError(f"manifest metric_meta['{key}'].direction is invalid")
+    return {str(key): dict(entry) for key, entry in meta.items()}
+
+
 def _ref_dict(ref: RepoRef | dict[str, object] | None) -> dict[str, object] | None:
     if ref is None:
         return None
@@ -202,6 +289,8 @@ def build_upload_manifest(
     *,
     kind: str = "checkpoint",
     metrics: dict[str, object] | None = None,
+    primary_metric: str | None = None,
+    metric_meta: dict[str, dict[str, object]] | None = None,
     round_number: int | None = None,
     step: int | None = None,
     tool: str | None = None,
@@ -237,13 +326,20 @@ def build_upload_manifest(
         created_at=created_at or now_iso(),
         tool=tool,
         metrics=_clean_metrics(metrics),
+        primary_metric=clean_primary_metric(primary_metric),
+        metric_meta=clean_metric_meta(metric_meta),
         files=sorted(files, key=lambda item: item.path),
     )
 
 
 def manifest_to_json(model: RunManifest | UploadManifest) -> bytes:
     """Serialize a manifest deterministically with a trailing newline."""
-    return (json.dumps(model.model_dump(exclude_none=True), sort_keys=True) + "\n").encode("utf-8")
+    payload = model.model_dump(exclude_none=True)
+    if not payload.get("primary_metric"):
+        payload.pop("primary_metric", None)
+    if not payload.get("metric_meta"):
+        payload.pop("metric_meta", None)
+    return (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
 
 
 def parse_repo_ref(spec: str) -> RepoRef:
@@ -349,6 +445,8 @@ def stage_checkpoint_upload(
     *,
     kind: str = "checkpoint",
     metrics: dict[str, object] | None = None,
+    primary_metric: str | None = None,
+    metric_meta: dict[str, dict[str, object]] | None = None,
     round_number: int | None = None,
     step: int | None = None,
     tool: str | None = None,
@@ -375,6 +473,8 @@ def stage_checkpoint_upload(
         manifest_files,
         kind=kind,
         metrics=metrics,
+        primary_metric=primary_metric,
+        metric_meta=metric_meta,
         round_number=round_number,
         step=step,
         tool=tool,

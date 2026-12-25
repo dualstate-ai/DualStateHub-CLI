@@ -240,6 +240,8 @@ class UploadManifest(BaseModel):
     created_at: str
     tool: str | None = None
     metrics: dict[str, Any] = Field(default_factory=dict)
+    primary_metric: str | None = None
+    metric_meta: dict[str, dict[str, Any]] | None = None
     files: list[CheckpointFile] = Field(default_factory=list)
 
 
@@ -255,6 +257,8 @@ class CheckpointUpload(BaseModel):
     step: int | None = None
     created_at: str | None = None
     metrics: dict[str, Any] = Field(default_factory=dict)
+    primary_metric: str | None = None
+    metric_meta: dict[str, dict[str, Any]] | None = None
     files: list[CheckpointFile] = Field(default_factory=list)
     commit: str | None = None
     manifest: UploadManifest | None = None

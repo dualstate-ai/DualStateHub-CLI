@@ -200,7 +200,16 @@ with DualStateApi() as api:
             "logs/train.log": "log",
             "out/loss.png": "diagram",
         },
-        metrics={"loss": 1.23, "mean_token_accuracy": 0.69},
+        metrics={"train_loss": 1.23, "val_loss": 0.21, "val_accuracy": 0.91},
+        primary_metric="val_accuracy",
+        metric_meta={
+            "val_loss": {
+                "label": "Validation loss",
+                "role": "loss",
+                "split": "val",
+                "direction": "lower",
+            }
+        },
     )
     print(upload.label, upload.repo_id, [f.path for f in upload.files])
 
@@ -228,6 +237,74 @@ existing label is refused with a 409 conflict. Pass `round=` / `step=` (or `--ro
 / `--step` on the CLI) when the label itself does not encode them, such as a
 site-suffixed label `site1-round-0001`, so `manifest.round` and `manifest.step`
 still drive ordering in the hub UI.
+
+### Metric contract
+
+Every upload manifest may carry two optional fields besides `metrics`:
+`primary_metric` (a non-empty string up to 128 characters with no control
+characters) and `metric_meta` (up to 64 entries / 16 KiB mapping a metric key to
+optional `label`, `role`, `split`, and `direction`). Old manifests stay valid,
+the SDK omits unset or empty values, and `metric_meta` is never redacted.
+`CheckpointUpload`, `build_upload_manifest`, `stage_checkpoint_upload`,
+`push_checkpoint`, `CheckpointReporter`, `DualStateCheckpointCallback` and
+`ds_hub checkpoint push` all accept or expose these fields.
+
+Keep canonical metric keys stable across frameworks so runs compare and
+aggregate cleanly: `train_loss`, `val_loss`, `train_accuracy`, `val_accuracy`,
+plus `val_macro_f1`, `val_r2`, `val_mse` or `val_log_loss` where useful. Declare
+`primary_metric` explicitly; use `metric_meta` only when a key needs a friendly
+label or a role the curated vocabulary does not infer (for example mapping a
+custom key to a `val`-split `loss`). Non-numeric manifest metrics are shown as
+plain values and never selected as primary or charted.
+
+Flower and NVIDIA FLARE use this same interface; the hub has no
+provider-specific UI branching:
+
+```python
+# Flower participant (simulation): explicit round and canonical metric contract
+with CheckpointReporter(
+    api,
+    run_id=run.id,
+    repo="alice/flower-site1",
+    framework="federated",
+    mode="simulation",
+    primary_metric="val_accuracy",
+) as reporter:
+    reporter.log(
+        {"train_loss": 1.1, "val_loss": 0.8, "val_accuracy": 0.86},
+        step=500,
+        epoch=1,
+    )
+    reporter.save(files="./round-0001", round=1, step=500)
+
+# NVIDIA FLARE site: FLARE rounds are 0-based, hub labels are 1-based;
+# metric_meta labels the log-loss key and the viewer still parses FLARE's
+# native metrics_summary.json / round_metrics.jsonl when they are listed and
+# history.csv / summary.json are absent.
+with CheckpointReporter(
+    api,
+    run_id=run.id,
+    repo="alice/flare-site1",
+    framework="federated",
+    mode="federated",
+    label_prefix="round",
+    primary_metric="val_accuracy",
+    metric_meta={
+        "val_log_loss": {
+            "label": "Validation log loss",
+            "role": "loss",
+            "split": "val",
+            "direction": "lower",
+        }
+    },
+) as reporter:
+    reporter.log(
+        {"train_loss": 0.7, "val_log_loss": 0.9, "val_accuracy": 0.87},
+        step=200,
+        epoch=2,
+    )
+    reporter.save(files="./round-0002", round=flare_round + 1, step=200)
+```
 
 ### Transparent trainer callback
 
@@ -308,8 +385,8 @@ with DualStateApi() as api:
 Key arguments and methods:
 
 - `api`, `run_id`, `repo`, `namespace`, `metadata`, `config`, `artifacts`,
-  `metrics_source`, `fail_on_error`, `background`, plus first-class `framework`
-  and `mode`.
+  `metrics_source`, `primary_metric`, `metric_meta`, `fail_on_error`,
+  `background`, plus first-class `framework` and `mode`.
 - `label_prefix`: `None` by default and resolved from the run mode (`round` for
   federated/simulation, `upload` for local). When unset, `save()` lets
   `push_checkpoint` pick the next mode-aware label; with an explicit prefix the
@@ -317,8 +394,10 @@ Key arguments and methods:
 - `log(scalars, step=None, epoch=None)` buffers finite numeric scalars; `step`
   auto-increments when omitted.
 - `save(files=None, *, label=None, round=None, step=None, metrics=None,
-  config=None, log_text=None)` uploads one archive; `files` may be a directory or
-  list of paths copied under `saved/`.
+  config=None, log_text=None, primary_metric=None, metric_meta=None)` uploads one
+  archive; `files` may be a directory or list of paths copied under `saved/`.
+  Every save passes the reporter's `primary_metric` and `metric_meta`, with
+  optional per-save overrides.
 - `finish()` joins pending background uploads and releases the worker thread;
   `__enter__`/`__exit__` call it automatically.
 - Failures are logged and appended to `reporter.errors` unless

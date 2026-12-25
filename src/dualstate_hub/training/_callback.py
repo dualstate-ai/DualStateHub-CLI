@@ -91,6 +91,8 @@ class _CheckpointCallbackMixin:
         metrics_source: Any | None = None,
         namespace: str | None = None,
         metadata: dict[str, Any] | None = None,
+        primary_metric: str | None = None,
+        metric_meta: dict[str, dict[str, Any]] | None = None,
         fail_on_error: bool = False,
         background: bool = False,
     ) -> None:
@@ -111,6 +113,8 @@ class _CheckpointCallbackMixin:
             metrics_source=metrics_source,
             namespace=namespace,
             metadata=meta,
+            primary_metric=primary_metric,
+            metric_meta=metric_meta,
             fail_on_error=fail_on_error,
             background=background,
         )
@@ -268,6 +272,8 @@ def DualStateCheckpointCallback(
     metrics_source: Any | None = None,
     namespace: str | None = None,
     metadata: dict[str, Any] | None = None,
+    primary_metric: str | None = None,
+    metric_meta: dict[str, dict[str, Any]] | None = None,
     fail_on_error: bool = False,
     background: bool = False,
 ) -> Any:
@@ -301,6 +307,8 @@ def DualStateCheckpointCallback(
         metrics_source=metrics_source,
         namespace=namespace,
         metadata=metadata,
+        primary_metric=primary_metric,
+        metric_meta=metric_meta,
         fail_on_error=fail_on_error,
         background=background,
     )

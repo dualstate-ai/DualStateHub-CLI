@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Train a small MLP on MNIST with plain PyTorch and report checkpoints to DualState Hub.
+"""Train a two-layer MLP on full MNIST with PyTorch and report checkpoints to the hub.
 
-The example trains on the first 6000 MNIST training images and evaluates on the
-first 1000 test images so it finishes in a few seconds on CPU. Training is
-deterministic: fixed seed, one CPU thread, deterministic algorithms, and no
-shuffling. Each epoch saves a snapshot and uploads it through CheckpointReporter.
+The canonical run trains a 512-unit MLP on the official 60,000-image MNIST
+training split and evaluates on the official 10,000-image test split. Training
+is deterministic: fixed seed, one CPU thread, deterministic algorithms, and no
+shuffling. Each epoch logs train_loss, val_loss, train_accuracy and
+val_accuracy; snapshots are saved and uploaded at epochs 2, 5 and 10.
 """
 
 from __future__ import annotations
@@ -17,11 +18,6 @@ import shutil
 import tempfile
 from pathlib import Path
 
-import torch
-from torch import nn
-from torch.utils.data import DataLoader, Subset
-from torchvision import datasets, transforms
-
 from dualstate_hub import DualStateApi
 from dualstate_hub.training import CheckpointReporter
 
@@ -30,14 +26,18 @@ MODE = "local"
 EXAMPLE_ID = "pytorch-mnist"
 DEFAULT_TITLE = "PyTorch MNIST MLP (canonical example)"
 DEFAULT_REPO = "example-pytorch-mnist"
+PRIMARY_METRIC = "val_accuracy"
 
 SEED = 42
-TRAIN_SAMPLES = 6000
-VAL_SAMPLES = 1000
-EPOCHS = 2
-BATCH_SIZE = 64
-HIDDEN_UNITS = 128
+EPOCHS = 10
+BATCH_SIZE = 128
+HIDDEN_UNITS = 512
 LEARNING_RATE = 1e-3
+UPLOAD_EPOCHS = (2, 5, 10)
+QUICK_EPOCHS = 2
+QUICK_BATCH_SIZE = 8
+QUICK_HIDDEN_UNITS = 16
+QUICK_UPLOAD_EPOCHS = (1, 2)
 DATA_DIR = Path(
     os.environ.get("DSHUB_EXAMPLES_DATA")
     or Path.home() / ".cache" / "dualstate-hub-examples" / "mnist"
@@ -63,6 +63,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory for local model snapshots (default: a temporary directory).",
     )
     parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Use a tiny local IDX fixture and a short run for smoke tests.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Train and print metrics without contacting DualState Hub.",
@@ -70,39 +75,46 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def seed_everything() -> None:
+def _load_torch():
+    import torch
+    from torch import nn
+    from torch.utils.data import DataLoader
+    from torchvision import datasets, transforms
+
+    return torch, nn, DataLoader, datasets, transforms
+
+
+def seed_everything(torch) -> None:
     random.seed(SEED)
     torch.manual_seed(SEED)
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
 
 
-def load_data() -> tuple[DataLoader, DataLoader]:
+def load_data(torch, DataLoader, datasets, transforms, *, batch_size: int, quick: bool):
     transform = transforms.Compose(
         [
             transforms.ToTensor(),
             transforms.Normalize((0.1307,), (0.3081,)),
         ]
     )
-    train_full = datasets.MNIST(DATA_DIR, train=True, download=True, transform=transform)
-    val_full = datasets.MNIST(DATA_DIR, train=False, download=True, transform=transform)
-    train_loader = DataLoader(
-        Subset(train_full, range(TRAIN_SAMPLES)), batch_size=BATCH_SIZE, shuffle=False
-    )
-    val_loader = DataLoader(Subset(val_full, range(VAL_SAMPLES)), batch_size=256, shuffle=False)
-    return train_loader, val_loader
+    train_full = datasets.MNIST(DATA_DIR, train=True, download=not quick, transform=transform)
+    val_full = datasets.MNIST(DATA_DIR, train=False, download=not quick, transform=transform)
+    train_loader = DataLoader(train_full, batch_size=batch_size, shuffle=False, num_workers=0)
+    val_loader = DataLoader(val_full, batch_size=512, shuffle=False, num_workers=0)
+    return train_loader, val_loader, len(train_full), len(val_full)
 
 
-def build_model() -> nn.Module:
+def build_model(nn, hidden_units: int):
     return nn.Sequential(
         nn.Flatten(),
-        nn.Linear(28 * 28, HIDDEN_UNITS),
+        nn.Linear(28 * 28, hidden_units),
         nn.ReLU(),
-        nn.Linear(HIDDEN_UNITS, 10),
+        nn.Linear(hidden_units, 10),
     )
 
 
-def evaluate(model: nn.Module, loader: DataLoader, loss_fn: nn.Module) -> tuple[float, float]:
+def evaluate(torch, model, loader, loss_fn):
     model.eval()
     total_loss = 0.0
     correct = 0
@@ -116,45 +128,74 @@ def evaluate(model: nn.Module, loader: DataLoader, loss_fn: nn.Module) -> tuple[
     return total_loss / seen, correct / seen
 
 
-def train(out_dir: Path) -> tuple[list[dict[str, float | int]], dict[int, Path]]:
-    seed_everything()
-    train_loader, val_loader = load_data()
-    model = build_model()
+def train(
+    out_dir: Path, *, quick: bool
+) -> tuple[list[dict[str, float | int]], dict[int, Path], dict[str, object]]:
+    torch, nn, DataLoader, datasets, transforms = _load_torch()
+    epochs = QUICK_EPOCHS if quick else EPOCHS
+    batch_size = QUICK_BATCH_SIZE if quick else BATCH_SIZE
+    hidden_units = QUICK_HIDDEN_UNITS if quick else HIDDEN_UNITS
+    upload_epochs = set(QUICK_UPLOAD_EPOCHS if quick else UPLOAD_EPOCHS)
+
+    seed_everything(torch)
+    train_loader, val_loader, train_samples, val_samples = load_data(
+        torch,
+        DataLoader,
+        datasets,
+        transforms,
+        batch_size=batch_size,
+        quick=quick,
+    )
+    model = build_model(nn, hidden_units)
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
     loss_fn = nn.CrossEntropyLoss()
 
     history: list[dict[str, float | int]] = []
     snapshots: dict[int, Path] = {}
     global_step = 0
-    for epoch in range(1, EPOCHS + 1):
+    for epoch in range(1, epochs + 1):
         model.train()
         total_loss = 0.0
+        correct = 0
         seen = 0
         for images, labels in train_loader:
             optimizer.zero_grad()
-            loss = loss_fn(model(images), labels)
+            logits = model(images)
+            loss = loss_fn(logits, labels)
             loss.backward()
             optimizer.step()
             total_loss += float(loss.item()) * len(labels)
+            correct += int((logits.argmax(dim=1) == labels).sum().item())
             seen += len(labels)
             global_step += 1
-        val_loss, val_accuracy = evaluate(model, val_loader, loss_fn)
-        snapshot = out_dir / f"epoch-{epoch:03d}.pt"
-        torch.save(model.state_dict(), snapshot)
+        val_loss, val_accuracy = evaluate(torch, model, val_loader, loss_fn)
         row = {
             "step": global_step,
             "epoch": epoch,
             "train_loss": total_loss / seen,
             "val_loss": val_loss,
+            "train_accuracy": correct / seen,
             "val_accuracy": val_accuracy,
         }
         history.append(row)
-        snapshots[global_step] = snapshot
+        if epoch in upload_epochs:
+            snapshot = out_dir / f"epoch-{epoch:03d}.pt"
+            torch.save(model.state_dict(), snapshot)
+            snapshots[epoch] = snapshot
         print(
-            f"epoch {epoch}/{EPOCHS} | train_loss={row['train_loss']:.4f} "
-            f"val_loss={val_loss:.4f} val_accuracy={val_accuracy:.4f}"
+            f"epoch {epoch}/{epochs} | train_loss={row['train_loss']:.4f} "
+            f"val_loss={val_loss:.4f} train_accuracy={row['train_accuracy']:.4f} "
+            f"val_accuracy={val_accuracy:.4f}"
         )
-    return history, snapshots
+    info = {
+        "epochs": epochs,
+        "batch_size": batch_size,
+        "hidden_units": hidden_units,
+        "train_samples": train_samples,
+        "val_samples": val_samples,
+        "upload_epochs": sorted(upload_epochs),
+    }
+    return history, snapshots, info
 
 
 def main() -> None:
@@ -165,21 +206,29 @@ def main() -> None:
         out_dir = Path(args.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        history, snapshots = train(out_dir)
+        history, snapshots, info = train(out_dir, quick=args.quick)
         if args.dry_run:
             print(f"dry run: {len(snapshots)} snapshots written to {out_dir}")
             return
 
-        run_metadata = {"example": EXAMPLE_ID, "dataset": "mnist", "seed": SEED}
+        run_metadata = {
+            "example": EXAMPLE_ID,
+            "dataset": "mnist",
+            "seed": SEED,
+            "primary_metric": PRIMARY_METRIC,
+        }
         config = {
             "dataset": "mnist",
-            "train_samples": TRAIN_SAMPLES,
-            "val_samples": VAL_SAMPLES,
-            "epochs": EPOCHS,
-            "batch_size": BATCH_SIZE,
-            "hidden_units": HIDDEN_UNITS,
+            "split": "official MNIST train/test split (60000/10000)",
+            "train_samples": info["train_samples"],
+            "val_samples": info["val_samples"],
+            "epochs": info["epochs"],
+            "batch_size": info["batch_size"],
+            "hidden_units": info["hidden_units"],
             "optimizer": "adam",
             "learning_rate": LEARNING_RATE,
+            "upload_epochs": info["upload_epochs"],
+            "primary_metric": PRIMARY_METRIC,
             "seed": SEED,
             "threads": 1,
             "device": "cpu",
@@ -205,21 +254,30 @@ def main() -> None:
                 mode=MODE,
                 metadata=run_metadata,
                 config=config,
+                primary_metric=PRIMARY_METRIC,
             ) as reporter:
                 for row in history:
                     step = int(row["step"])
+                    epoch = int(row["epoch"])
                     reporter.log(
                         {
                             "train_loss": row["train_loss"],
                             "val_loss": row["val_loss"],
+                            "train_accuracy": row["train_accuracy"],
                             "val_accuracy": row["val_accuracy"],
                         },
                         step=step,
-                        epoch=int(row["epoch"]),
+                        epoch=epoch,
                     )
-                    upload = reporter.save(files=snapshots[step], step=step)
-                    if upload is not None:
-                        print(f"uploaded {upload.label} (step {step})")
+                    snapshot = snapshots.get(epoch)
+                    if snapshot is not None:
+                        upload = reporter.save(files=snapshot, step=step)
+                        if upload is not None:
+                            print(f"uploaded {upload.label} (step {step})")
+                    elif step == int(history[-1]["step"]):
+                        upload = reporter.save(step=step)
+                        if upload is not None:
+                            print(f"uploaded {upload.label} (step {step})")
             print(f"run: {run.id}")
             print(f"repo: {repo}")
     finally:
