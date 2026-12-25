@@ -31,7 +31,8 @@ from dualstate_hub.cache import (
 )
 from dualstate_hub.checkpoint import (
     collect_checkpoint_files,
-    next_round_label,
+    default_label_prefix,
+    next_label_with_prefix,
     stage_checkpoint_upload,
     validate_kind,
     validate_label,
@@ -1511,6 +1512,11 @@ class DualStateApi:
         except RepositoryNotFoundError as exc:
             raise _translate_run_not_found(exc) from exc
 
+    def list_training_frameworks(self) -> list[dict[str, Any]]:
+        """Return the server's static training framework catalogue."""
+        resp = self._training_run_call("GET", "/api/training-runs/frameworks")
+        return cast(list[dict[str, Any]], resp.json())
+
     def create_training_run(
         self,
         *,
@@ -1795,6 +1801,7 @@ class DualStateApi:
         artifacts: dict[str, str] | None = None,
         namespace: str | None = None,
         tag: bool = True,
+        round: int | None = None,
         step: int | None = None,
         show_progress: bool | None = None,
         max_workers: int = 4,
@@ -1804,7 +1811,9 @@ class DualStateApi:
         Builds ``<label>/manifest.json`` and root ``run.json``, attaches the
         checkpoint repo to the run, pushes the files through the chunked OCI
         plane at ``revision=<label>`` (which materializes the commit and creates
-        ``refs/tags/<label>``), and returns the parsed upload.
+        ``refs/tags/<label>``), and returns the parsed upload. With no explicit
+        label, federated and simulation runs get the next ``round-NNNN`` label
+        and local runs get the next ``upload-NNNNNN`` label.
         """
         if local_dir is None:
             raise ValueError("local_dir is required for push_checkpoint")
@@ -1818,7 +1827,7 @@ class DualStateApi:
                 if isinstance(entry, dict) and isinstance(entry.get("label"), str):
                     existing_labels.add(entry["label"])
         if label is None:
-            chosen_label = next_round_label(existing_labels)
+            chosen_label = next_label_with_prefix(existing_labels, default_label_prefix(run.mode))
         else:
             chosen_label = validate_label(label)
             if chosen_label in existing_labels:
@@ -1836,6 +1845,7 @@ class DualStateApi:
             entries,
             kind=kind,
             metrics=metrics,
+            round_number=round,
             step=step,
             tool=tool,
         )

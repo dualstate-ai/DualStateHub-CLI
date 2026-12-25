@@ -14,8 +14,10 @@ from dualstate_hub.training._providers import (
     TrackioMetricsSource,
     WandbMetricsSource,
 )
+from dualstate_hub.training._reporter import CheckpointReporter
 
 __all__ = [
+    "CheckpointReporter",
     "DualStateCheckpointCallback",
     "MetricsSource",
     "TrackioMetricsSource",

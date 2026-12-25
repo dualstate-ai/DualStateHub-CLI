@@ -113,7 +113,8 @@ A training run groups participants and their checkpoint repositories. Create a r
 let participants join, and push rounds:
 
 ```bash
-ds_hub run create --title "SmolLM2 FL" --mode simulation --framework flower \
+ds_hub run create --title "SmolLM2 FL" --mode simulation --framework federated \
+  --metadata integration=flower \
   --base-model dualstate-ai/smollm2-135m --dataset dualstate-ai/flower-tune
 ds_hub run join <run-id>
 ds_hub checkpoint push ./round-0001 --run <run-id> --repo your-namespace/fl-smollm2-p0 \
@@ -126,8 +127,12 @@ The push writes `run.json` and `round-0001/manifest.json`, uploads weights, conf
 metrics, logs, and diagrams (PNG/PDF), and tags the round. Run members can pull any
 round with `ds_hub checkpoint pull your-namespace/fl-smollm2-p0 --revision round-0001`.
 The hub stores and relates these artifacts; it does not run training or orchestrate
-federated learning. In Python, the `dualstate_hub.training` callback uploads each
-trainer round and its metrics archive automatically (see the SDK guide).
+federated learning. `ds_hub run frameworks` lists the catalogue ids (`trl`,
+`pytorch`, `sklearn`, `custom`, `federated`); the legacy `--framework flower` alias
+is still accepted. In Python, `dualstate_hub.training` provides
+`CheckpointReporter` for plain PyTorch, scikit-learn, custom, and federated loops
+and `DualStateCheckpointCallback` for transformers/TRL trainers (see the SDK
+guide).
 
 ## 7. Check supply chain evidence
 

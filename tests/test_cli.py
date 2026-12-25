@@ -188,6 +188,43 @@ class _StubApi:
             return self.verify_payload
         return {"repo_id": repo_id, "attested": True}
 
+    def list_training_frameworks(self) -> list[dict]:
+        self._record("list_training_frameworks")
+        return [
+            {
+                "id": "trl",
+                "name": "Hugging Face transformers + TRL",
+                "description": "Callback uploads",
+                "attribution": "DualState Hub",
+                "links": [{"label": "TRL", "url": "https://huggingface.co/docs/trl"}],
+            },
+            {
+                "id": "federated",
+                "name": "Federated learning",
+                "description": "Federated runtimes",
+                "attribution": "DualState Hub",
+                "links": [],
+                "integrations": [
+                    {
+                        "id": "flower",
+                        "name": "Flower",
+                        "description": "Flower clients",
+                        "attribution": "Flower Labs",
+                        "links": [{"label": "Flower", "url": "https://flower.ai/docs/framework/"}],
+                    },
+                    {
+                        "id": "nvflare",
+                        "name": "NVIDIA FLARE",
+                        "description": "FLARE clients",
+                        "attribution": "NVIDIA",
+                        "links": [
+                            {"label": "NVIDIA FLARE", "url": "https://nvflare.readthedocs.io/"}
+                        ],
+                    },
+                ],
+            },
+        ]
+
     def create_training_run(self, **kwargs: object):
         from dualstate_hub.models import TrainingRun
 
@@ -268,6 +305,8 @@ class _StubApi:
             repo_id=str(kwargs.get("repo") or "alice/ckpt"),
             label=str(kwargs.get("label") or "round-0001"),
             kind=str(kwargs.get("kind") or "checkpoint"),
+            round=kwargs.get("round") if isinstance(kwargs.get("round"), int) else None,
+            step=kwargs.get("step") if isinstance(kwargs.get("step"), int) else None,
             files=[CheckpointFile(path="round-0001/a.bin", kind="checkpoint")],
         )
 
@@ -392,6 +431,22 @@ def test_cli_run_and_checkpoint_commands(monkeypatch, tmp_path: Path) -> None:
     assert res_create_json.exit_code == 0
     assert json.loads(res_create_json.stdout)["id"] == "run_01jf4t9k3m8x2cqa5v7b6n0d2e"
 
+    res_frameworks = runner.invoke(app, ["run", "frameworks"])
+    assert res_frameworks.exit_code == 0
+    assert "trl\tHugging Face transformers + TRL" in res_frameworks.stdout
+    assert "  flower\tFlower" in res_frameworks.stdout
+    assert "  nvflare\tNVIDIA FLARE" in res_frameworks.stdout
+    res_frameworks_json = runner.invoke(app, ["run", "frameworks", "--json"])
+    assert res_frameworks_json.exit_code == 0
+    catalogue = json.loads(res_frameworks_json.stdout)
+    assert [entry["id"] for entry in catalogue] == ["trl", "federated"]
+    assert catalogue[1]["integrations"][1]["id"] == "nvflare"
+
+    run_create_help = _plain(runner.invoke(app, ["run", "create", "--help"]).stdout)
+    for framework_id in ("trl", "pytorch", "sklearn", "custom", "federated", "flower"):
+        assert framework_id in run_create_help
+    assert "choices" not in run_create_help.lower()
+
     res_list = runner.invoke(app, ["run", "list", "--scope", "mine", "--json"])
     assert res_list.exit_code == 0
     assert json.loads(res_list.stdout)[0]["status"] == "active"
@@ -450,6 +505,41 @@ def test_cli_run_and_checkpoint_commands(monkeypatch, tmp_path: Path) -> None:
     assert push_call[0] == "push_checkpoint"
     assert push_call[2]["artifacts"] == {"adapter.safetensors": "checkpoint"}
     assert push_call[2]["metrics"] == {"loss": 0.5}
+    assert push_call[2]["round"] is None
+    assert push_call[2]["step"] is None
+
+    res_push_round = runner.invoke(
+        app,
+        [
+            "checkpoint",
+            "push",
+            str(round_dir),
+            "--run",
+            "run_x",
+            "--repo",
+            "alice/ckpt",
+            "--label",
+            "site1-round-0004",
+            "--file",
+            "checkpoint=adapter.safetensors",
+            "--round",
+            "4",
+            "--step",
+            "250",
+            "--json",
+        ],
+    )
+    assert res_push_round.exit_code == 0
+    round_payload = json.loads(res_push_round.stdout)
+    assert round_payload["label"] == "site1-round-0004"
+    assert round_payload["round"] == 4
+    assert round_payload["step"] == 250
+    assert stub.calls[-1][2]["round"] == 4
+    assert stub.calls[-1][2]["step"] == 250
+
+    push_help = _plain(runner.invoke(app, ["checkpoint", "push", "--help"]).stdout)
+    assert "--round" in push_help
+    assert "--step" in push_help
 
     res_pull = runner.invoke(app, ["checkpoint", "pull", "alice/ckpt", "--revision", "round-0001"])
     assert res_pull.exit_code == 0

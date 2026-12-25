@@ -376,6 +376,31 @@ def test_callback_creates_run_when_run_id_missing(tmp_path: Path) -> None:
     assert api.pushes[0][0] == "run_created"
 
 
+def test_callback_defaults_framework_trl_and_mode_prefix_when_creating_run(
+    tmp_path: Path,
+) -> None:
+    api = _RecordingApi()
+    args = SimpleNamespace(output_dir=str(tmp_path), report_to="none")
+    callback = DualStateCheckpointCallback(api, metadata={"title": "TRL run"})
+    callback.on_train_begin(args, _state(), None)
+    callback.on_log(args, _state(1), None, logs={"loss": 1.0})
+    callback.on_train_end(args, _state(1), None)
+    assert api.created_runs[0]["title"] == "TRL run"
+    assert api.created_runs[0]["framework"] == "trl"
+    assert api.created_runs[0]["mode"] == "local"
+    assert callback.label_prefix == "upload"
+
+    fl_api = _RecordingApi()
+    fl_callback = DualStateCheckpointCallback(
+        fl_api, metadata={"title": "FL run", "mode": "simulation"}
+    )
+    fl_callback.on_train_begin(args, _state(), None)
+    fl_callback.on_log(args, _state(1), None, logs={"loss": 1.0})
+    fl_callback.on_train_end(args, _state(1), None)
+    assert fl_callback.label_prefix == "round"
+    assert fl_api.created_runs[0]["mode"] == "simulation"
+
+
 def test_callback_requires_transformers_install_hint(monkeypatch: pytest.MonkeyPatch) -> None:
     import builtins
 
@@ -400,3 +425,51 @@ def test_callback_is_real_trainer_callback_subclass() -> None:
     assert callable(callback.on_train_begin)
     assert callable(callback.on_save)
     assert callable(callback.on_train_end)
+
+
+def test_callback_excludes_training_args_bin_with_raw_hub_token(tmp_path: Path) -> None:
+    import pickle
+
+    transformers = pytest.importorskip("transformers")
+    api = _RecordingApi()
+    token = "hf_" + "abcdefghijklmnopqrstuvwxyzabcdefgh"
+    ckpt = tmp_path / "checkpoint-5"
+    ckpt.mkdir()
+    ta = transformers.TrainingArguments(output_dir=str(tmp_path), hub_token=token)
+    (ckpt / "training_args.bin").write_bytes(pickle.dumps(ta))
+    assert token.encode() in (ckpt / "training_args.bin").read_bytes()
+    (ckpt / "model.safetensors").write_bytes(b"weights")
+    (ckpt / ".env").write_text(f"HUB_TOKEN={token}\n", encoding="utf-8")
+
+    args = SimpleNamespace(
+        output_dir=str(tmp_path),
+        report_to="none",
+        to_dict=lambda: {"hub_token": token},
+    )
+    callback = DualStateCheckpointCallback(api, repo="alice/ckpt", upload_on_save=False)
+    callback.on_train_begin(args, _state(5), None)
+    callback.on_save(args, _state(5), None, model=None)
+    callback.on_train_end(args, _state(5), None)
+
+    snapshot = api.pushes[-1][1]
+    assert "saved/model.safetensors" in snapshot["files"]
+    assert "saved/training_args.bin" not in snapshot["files"]
+    assert "saved/.env" not in snapshot["files"]
+    assert all(token not in content for content in snapshot["contents"].values())
+
+
+def test_callback_auto_created_run_metadata_is_redacted(tmp_path: Path) -> None:
+    api = _RecordingApi()
+    token = "hf_" + "abcdefghijklmnopqrstuvwxyzabcdefgh"
+    callback = DualStateCheckpointCallback(
+        api,
+        metadata={"title": f"TRL run {token}", "hub_token": token, "api_key": "not-a-real-key"},
+    )
+    args = SimpleNamespace(output_dir=str(tmp_path), report_to="none")
+    callback.on_train_begin(args, _state(), None)
+    callback.on_log(args, _state(1), None, logs={"loss": 1.0})
+    callback.on_train_end(args, _state(1), None)
+    created = api.created_runs[0]
+    assert token not in str(created)
+    assert created["metadata"]["hub_token"] == "<REDACTED>"
+    assert created["metadata"]["api_key"] == "<REDACTED>"

@@ -149,7 +149,9 @@ participant pushes a round directory (weights, configs, metrics, logs, diagrams)
 into their own namespace; the run members can then read every attached repository:
 
 ```bash
-ds_hub run create --title "SmolLM2 FL" --mode simulation --framework flower \
+ds_hub run frameworks
+ds_hub run create --title "SmolLM2 FL" --mode simulation --framework federated \
+  --metadata integration=flower \
   --base-model dualstate-ai/smollm2-135m --dataset dualstate-ai/flower-tune
 ds_hub run join <run-id>
 ds_hub checkpoint push ./round-0001 --run <run-id> --repo <your-namespace>/fl-smollm2-p0 \
@@ -161,6 +163,11 @@ Checkpoint repositories are uploaded through the API or OCI bridge (raw `git pus
 is refused), use append-only `<label>/` upload directories with immutable round
 snapshots, and are never indexed in public search or showcased. Pull a specific
 round with `ds_hub checkpoint pull <namespace>/<name> --revision round-0001`.
+`--framework` takes a catalogue id (`trl`, `pytorch`, `sklearn`, `custom`,
+`federated`); the legacy `flower` alias is still accepted and stored as `federated`
+with `metadata.integration = "flower"`. Local runs get `upload-NNNNNN` labels by
+default while federated/simulation runs get `round-NNNN`; use `--round` / `--step`
+for labels such as `site1-round-0001`.
 
 ### 5. Check supply chain evidence
 
@@ -193,9 +200,14 @@ with DualStateApi() as api:
         max_workers=8,
     )
 
-# Training runs and checkpoint rounds (or use the trainer callback)
+# Training runs and checkpoint rounds (or use CheckpointReporter / the trainer callback)
 with DualStateApi() as api:
-    run = api.create_training_run(title="SmolLM2 FL", mode="simulation", framework="flower")
+    run = api.create_training_run(
+        title="SmolLM2 FL",
+        mode="simulation",
+        framework="federated",
+        metadata={"integration": "flower"},
+    )
     api.join_training_run(run.id)
     upload = api.push_checkpoint(
         run.id,
@@ -210,8 +222,11 @@ with DualStateApi() as api:
 
 ### Manual training loops
 
-For hand-written training loops or other frameworks, call `push_checkpoint` at each
-round boundary directly:
+For hand-written training loops or other frameworks, `CheckpointReporter` in
+`dualstate_hub.training` records scalars and uploads `history.csv`,
+`summary.json`, a redacted `config.json`, saved files, and declared artifacts; it
+is transformer-free and works as a context manager. Call `push_checkpoint` directly
+at each round boundary when you want to control the archive yourself:
 
 ```python
 from pathlib import Path
@@ -273,7 +288,8 @@ ds_hub verify namespace/model-name --json
 ds_hub env
 
 # Training runs and checkpoints
-ds_hub run create --title "SmolLM2 FL" --mode simulation --framework flower
+ds_hub run frameworks
+ds_hub run create --title "SmolLM2 FL" --mode simulation --framework federated
 ds_hub run list --scope mine
 ds_hub run show <run-id>
 ds_hub run join <run-id>

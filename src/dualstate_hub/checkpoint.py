@@ -17,7 +17,9 @@ import tempfile
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
 
+from dualstate_hub._redaction import redact_secrets
 from dualstate_hub.errors import CheckpointManifestError
 from dualstate_hub.models import (
     CheckpointFile,
@@ -40,6 +42,11 @@ DEFAULT_KIND_BY_SUFFIX = {
     ".bin": "checkpoint",
     ".gguf": "checkpoint",
     ".adapter": "checkpoint",
+    ".joblib": "checkpoint",
+    ".pkl": "checkpoint",
+    ".pickle": "checkpoint",
+    ".skops": "checkpoint",
+    ".onnx": "checkpoint",
     ".json": "config",
     ".yaml": "config",
     ".yml": "config",
@@ -56,6 +63,7 @@ DEFAULT_KIND_BY_SUFFIX = {
 
 _ROUND_RE = re.compile(r"^round-(\d+)$")
 _STEP_RE = re.compile(r"^step-(\d+)$")
+_PREFIX_WIDTHS = {"upload": 6}
 
 
 def now_iso() -> str:
@@ -94,6 +102,17 @@ def sha256_hex(path: Path) -> tuple[str, int]:
     return hasher.hexdigest(), total
 
 
+def default_label_prefix(mode: str) -> str:
+    """Return the default upload label prefix for a run mode."""
+    return "round" if mode in ("federated", "simulation") else "upload"
+
+
+def format_label(prefix: str, number: int) -> str:
+    """Format an ``<prefix>-NNNN`` upload label for a numeric sequence."""
+    width = _PREFIX_WIDTHS.get(prefix, 4)
+    return f"{prefix}-{number:0{width}d}"
+
+
 def next_label_with_prefix(existing_labels: Iterable[str], prefix: str = "round") -> str:
     """Return the next ``<prefix>-NNNN`` label after the existing labels."""
     pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$")
@@ -102,7 +121,7 @@ def next_label_with_prefix(existing_labels: Iterable[str], prefix: str = "round"
         match = pattern.fullmatch(label)
         if match:
             highest = max(highest, int(match.group(1)))
-    return f"{prefix}-{highest + 1:04d}"
+    return format_label(prefix, highest + 1)
 
 
 def next_round_label(existing_labels: Iterable[str]) -> str:
@@ -121,10 +140,11 @@ def _clean_metrics(metrics: dict[str, object] | None) -> dict[str, object]:
             continue
         if isinstance(value, (int, float, str)):
             cleaned[str(key)] = value
-    encoded = json.dumps(cleaned, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    sanitized = cast(dict[str, object], redact_secrets(cleaned))
+    encoded = json.dumps(sanitized, separators=(",", ":"), sort_keys=True).encode("utf-8")
     if len(encoded) > METRICS_MAX_BYTES:
         raise CheckpointManifestError("manifest metrics exceeds 32 KiB")
-    return cleaned
+    return sanitized
 
 
 def _ref_dict(ref: RepoRef | dict[str, object] | None) -> dict[str, object] | None:
@@ -329,6 +349,7 @@ def stage_checkpoint_upload(
     *,
     kind: str = "checkpoint",
     metrics: dict[str, object] | None = None,
+    round_number: int | None = None,
     step: int | None = None,
     tool: str | None = None,
 ) -> StagedCheckpoint:
@@ -354,6 +375,7 @@ def stage_checkpoint_upload(
         manifest_files,
         kind=kind,
         metrics=metrics,
+        round_number=round_number,
         step=step,
         tool=tool,
     )
