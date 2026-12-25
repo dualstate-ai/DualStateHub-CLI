@@ -258,6 +258,25 @@ Use a fresh label for every round; existing labels are immutable. `push_checkpoi
 writes `run.json` and `<label>/manifest.json` for you and uploads through the
 chunked OCI plane.
 
+### Runnable examples
+
+The [`examples/`](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples)
+directory is a catalogue of reproducible, entry-level trainers with pinned
+dependencies and reference outputs:
+
+- [PyTorch MNIST MLP](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/pytorch-mnist):
+  a two-layer MLP on a small MNIST subset with one reporter upload per epoch
+  (`framework="pytorch"`).
+- [scikit-learn Iris logistic regression](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/sklearn-iris):
+  a scaled logistic regression with a portable `skops` model and JSON config
+  (`framework="sklearn"`).
+- [Custom linear regression](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/custom-linear-regression):
+  a dependency-free pure Python gradient descent trainer (`framework="custom"`).
+
+Each example supports `--dry-run` for a token-free local check. See the
+[examples catalogue](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/examples/README.md)
+for setup, commands, and reference metrics.
+
 The task-oriented cookbook, including pagination, semantic search, cache management,
 and typed exceptions, is in
 [docs/PYTHON_SDK_GUIDE.md](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/docs/PYTHON_SDK_GUIDE.md).
@@ -331,6 +350,8 @@ documented in
   how the hosts, cache, and attestations fit together, with a glossary.
 - [Python SDK guide](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/docs/PYTHON_SDK_GUIDE.md):
   task-oriented cookbook.
+- [Examples catalogue](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/examples/README.md):
+  reproducible PyTorch, scikit-learn, and custom trainers.
 - [CLI reference](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/docs/CLI_REFERENCE.md):
   every command and flag.
 - [Migrating from Hugging Face Hub](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/docs/MIGRATING_FROM_HUGGINGFACE_HUB.md):

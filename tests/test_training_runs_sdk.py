@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import cast
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from dualstate_hub import (
     CheckpointManifestError,
     DualStateApi,
     TrainingRunNotFound,
+    ValidationError,
 )
 from dualstate_hub.api import _split_repo_id
 from dualstate_hub.checkpoint import (
@@ -270,7 +272,7 @@ def _push_handler(
     run_mode: str = "simulation",
 ) -> httpx.MockTransport:
     uploads: dict[str, bytearray] = {}
-    state = {"n": 0, "tags": []}
+    state: dict[str, object] = {"n": 0, "tags": [], "labels": set()}
 
     def handler(request: httpx.Request) -> httpx.Response:
         host = request.url.host
@@ -295,7 +297,7 @@ def _push_handler(
             if request.method == "HEAD" and "/blobs/" in path:
                 return httpx.Response(404)
             if request.method == "POST" and path.endswith("/blobs/uploads/"):
-                state["n"] += 1
+                state["n"] = int(state["n"]) + 1
                 uid = f"u{state['n']}"
                 uploads[uid] = bytearray()
                 return httpx.Response(
@@ -317,6 +319,8 @@ def _push_handler(
             if request.method == "PUT" and "/manifests/" in path:
                 ref = path.split("/manifests/")[-1]
                 manifests[ref] = json.loads(request.content.decode())
+                if ref != "main":
+                    cast(set[str], state["labels"]).add(ref)
                 return httpx.Response(
                     201,
                     headers={
@@ -353,8 +357,16 @@ def _push_handler(
                         "tags": [{"name": name} for name in state["tags"]],
                     },
                 )
+            if path == "/api/checkpoints/alice/ckpt/tree/main":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {"type": "directory", "path": label}
+                        for label in sorted(cast(set[str], state["labels"]))
+                    ],
+                )
             if request.method == "POST" and path.startswith("/api/checkpoints/alice/ckpt/tag/"):
-                state["tags"].append(str(body and body.get("tag")))
+                cast(list[str], state["tags"]).append(str(body and body.get("tag")))
                 return httpx.Response(200, json={"tag": body and body.get("tag")})
 
         return httpx.Response(404, json={"detail": f"unhandled {request.method} {request.url}"})
@@ -542,6 +554,33 @@ def test_push_checkpoint_local_mode_defaults_to_upload_labels(tmp_path: Path) ->
     assert second.label == "upload-000002"
 
 
+def test_push_checkpoint_uses_live_tree_when_summary_is_stale(tmp_path: Path) -> None:
+    (tmp_path / "model.pt").write_bytes(b"weights")
+    manifests: dict[str, dict] = {}
+    blobs: dict[str, bytes] = {}
+    calls: list[tuple[str, str, object]] = []
+    api = DualStateApi(
+        token="dshub_test",
+        transport=_push_handler(manifests, blobs, calls, run_mode="local"),
+    )
+    first = api.push_checkpoint(
+        RUN_ID,
+        local_dir=tmp_path,
+        artifacts={"model.pt": "checkpoint"},
+        repo="alice/ckpt",
+    )
+    assert first.label == "upload-000001"
+    second = api.push_checkpoint(
+        RUN_ID,
+        local_dir=tmp_path,
+        artifacts={"model.pt": "checkpoint"},
+        repo="alice/ckpt",
+    )
+    assert second.label == "upload-000002"
+    assert "upload-000001" in manifests
+    assert "upload-000002" in manifests
+
+
 def test_push_checkpoint_explicit_round_for_site_suffixed_labels(tmp_path: Path) -> None:
     (tmp_path / "model.pt").write_bytes(b"weights")
     manifests: dict[str, dict] = {}
@@ -597,13 +636,28 @@ def test_list_training_frameworks_reads_catalogue() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET" and request.url.path == "/api/training-runs/frameworks":
-            return httpx.Response(200, json=catalogue)
+            return httpx.Response(200, json={"frameworks": catalogue})
         return httpx.Response(404, json={"detail": "unhandled"})
 
     api = DualStateApi(token="dshub_test", transport=httpx.MockTransport(handler))
     entries = api.list_training_frameworks()
     assert [entry["id"] for entry in entries] == ["trl", "federated"]
     assert entries[1]["integrations"][0]["id"] == "flower"
+
+    def bare_list_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=catalogue)
+
+    bare_api = DualStateApi(token="dshub_test", transport=httpx.MockTransport(bare_list_handler))
+    assert [entry["id"] for entry in bare_api.list_training_frameworks()] == ["trl", "federated"]
+
+    def malformed_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"frameworks": "broken"})
+
+    malformed_api = DualStateApi(
+        token="dshub_test", transport=httpx.MockTransport(malformed_handler)
+    )
+    with pytest.raises(ValidationError):
+        malformed_api.list_training_frameworks()
 
 
 def test_list_checkpoint_uploads_parses_summary() -> None:

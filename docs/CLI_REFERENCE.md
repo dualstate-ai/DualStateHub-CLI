@@ -365,10 +365,11 @@ ds_hub checkpoint push ./model-out --run <run-id> --repo alice/churn-run \
 ```
 
 Prefer `skops`, ONNX, or JSON for portable estimator artifacts. `.joblib`,
-`.pkl`, `.pickle`, `.skops`, and `.onnx` map to the `checkpoint` kind. Scanner
-behaviour is unchanged: uncompressed `.joblib` and pickle files are walked by the
-pickle scanner and clear or flag normally; compressed joblib archives may settle
-as `safe` (`not a pickle`) or `unscanned` depending on the compressor. There is no
+`.pkl`, `.pickle`, `.skops`, and `.onnx` map to the `checkpoint` kind. `.skops`
+and `.onnx` are not content-scan targets; plain pickle streams and PyTorch `.pt`
+state dictionaries are walked by the pickle scanner. A real `joblib.dump` of a
+fitted scikit-learn pipeline embeds NumPy array buffers between pickle chunks,
+so the walker stops early and the repository settles `unscanned`. There is no
 scanner exception for scikit-learn artifacts.
 
 ### Custom

@@ -225,10 +225,12 @@ The package imports no training library at module load; importing
   default to `upload-NNNNNN` labels.
 - **scikit-learn (`sklearn`)**: use `skops`, ONNX, or JSON where practical for
   fitted estimators/config/metrics. `.joblib`, `.pkl`, `.pickle`, `.skops`, and
-  `.onnx` default to kind `checkpoint`. Uncompressed `.joblib`/pickle files are
-  walked by the scanner and clear or flag normally; compressed joblib archives may
-  settle as `safe` with detail `not a pickle` (zlib, lzma) or `unscanned` (bz2)
-  depending on the compressor. No scanner exception is added.
+  `.onnx` default to kind `checkpoint`. `.skops`/`.onnx` are not content-scan
+  targets; plain pickle streams and PyTorch `.pt` state dictionaries are walked
+  by the scanner. A real `joblib.dump` of a fitted scikit-learn pipeline embeds
+  NumPy array buffers between pickle chunks, so the walker stops early and the
+  repository settles `unscanned`; compressed joblib is not a safe substitute. No
+  scanner exception is added.
 - **Custom (`custom`)**: keep `framework` immutable and store free-form trainer
   identity in `metadata.trainer` and `metadata.framework_version`; upload through
   the reporter or `ds_hub checkpoint push`.
