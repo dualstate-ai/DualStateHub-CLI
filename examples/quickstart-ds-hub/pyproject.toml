@@ -1,0 +1,93 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quickstart-ds-hub"
+version = "1.0.0"
+description = "Federated Learning with transformers and Flower, using DualState Hub for models and datasets"
+license = {file = "LICENSE"}
+authors = [
+    { name = "The Flower Authors", email = "hello@flower.ai" },
+    { name = "Kaushik Amar Das", email = "kaushik.das@iiitg.ac.in" },
+]
+dependencies = [
+    "flwr[simulation]>=1.47.0",
+    "dualstate-hub>=0.4.2",
+    "torch>=2.4.0",
+    "transformers>=4.30.0",
+    "datasets>=3.0.0",
+]
+
+[project.optional-dependencies]
+# CPU-only build: uv sync --extra cpu
+cpu = ["torch>=2.4.0"]
+# CUDA build: uv sync --extra cuda
+cuda = ["torch>=2.4.0"]
+# ROCm build: uv sync --extra rocm
+rocm = [
+    "torch>=2.4.0,<2.15",
+    "triton-rocm",
+    "amdsmi",
+]
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.2/"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu132/"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-rocm", extra = "rocm" },
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cuda", extra = "cuda" },
+]
+triton-rocm = { index = "pytorch-rocm" }
+
+[tool.uv]
+conflicts = [
+    [{ extra = "cpu" }, { extra = "rocm" }],
+    [{ extra = "cpu" }, { extra = "cuda" }],
+    [{ extra = "rocm" }, { extra = "cuda" }],
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["quickstart_ds_hub"]
+
+[tool.flwr.app]
+publisher = "dualstate-ai"
+fab-format-version = 1
+flwr-version-target = "1.47.0"
+
+[tool.flwr.app.components]
+serverapp = "quickstart_ds_hub.server_app:app"
+clientapp = "quickstart_ds_hub.client_app:app"
+
+[tool.flwr.app.config]
+num-server-rounds = 5
+model-name = "prajjwal1/bert-tiny"
+model-revision = "main"
+dataset-name = "stanfordnlp/imdb"
+dataset-revision = "main"
+fraction-train = 1.0
+fraction-evaluate = 1.0
+local-epochs = 1
+batch-size = 32
+max-seq-length = 256
+num-labels = 2
+save-model = false
+
+push-to-hub = false
+checkpoint-repo = ""
+run-title = "Flower quickstart-ds-hub"
+run-organization = ""
