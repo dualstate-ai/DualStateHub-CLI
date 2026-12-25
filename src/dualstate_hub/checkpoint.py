@@ -31,6 +31,7 @@ from dualstate_hub.models import (
 
 KINDS = frozenset({"checkpoint", "config", "metric", "log", "diagram"})
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 RESERVED_LABELS = frozenset({"main"})
 METRICS_MAX_BYTES = 32 * 1024
 METRIC_META_MAX_BYTES = 16 * 1024
@@ -98,6 +99,13 @@ def validate_label(label: str) -> str:
     if label in RESERVED_LABELS or not LABEL_RE.fullmatch(label):
         raise CheckpointManifestError(f"invalid upload label '{label}'")
     return label
+
+
+def validate_node_id(node_id: str) -> str:
+    """Validate a per-participant node id and return it."""
+    if not isinstance(node_id, str) or not NODE_ID_RE.fullmatch(node_id) or ".." in node_id:
+        raise CheckpointManifestError(f"invalid node id '{node_id}'")
+    return node_id
 
 
 def validate_kind(kind: str) -> str:

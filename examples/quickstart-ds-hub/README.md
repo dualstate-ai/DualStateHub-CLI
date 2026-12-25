@@ -176,6 +176,19 @@ checkpoint repository defaults to `<run namespace>/example-quickstart-ds-hub`.
 Because labels are immutable and a checkpoint repository is attached to one
 training run, use a fresh `checkpoint-repo` when re-running.
 
+Every round upload keeps the client-averaged aggregate curve in the root
+`history.csv` and `summary.json`, and adds one history per simulated client at
+`nodes/<node-id>/history.csv` (with a matching `nodes/<node-id>/summary.json`),
+where the node id is `client-<partition-id>` such as `client-0` or `client-1`.
+Each node file uses the same `step,epoch,<scalars>` schema, steps restart at 1
+each round, and that client's evaluation metrics are attached to its final step
+row (clients may have different step counts). Manifest `files[]` entries for
+both node files carry kind `metric`; root `manifest.metrics` and
+`system.jsonl` stay aggregate/root-only. Read per-client curves by pulling the
+round archive and opening `round-NNNN/nodes/client-0/history.csv` and
+`round-NNNN/nodes/client-1/history.csv` alongside the root
+`round-NNNN/history.csv`.
+
 ### Configuration
 
 | Key | Default | Purpose |

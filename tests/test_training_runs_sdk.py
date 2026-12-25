@@ -28,6 +28,7 @@ from dualstate_hub.checkpoint import (
     sha256_hex,
     stage_checkpoint_upload,
     validate_label,
+    validate_node_id,
 )
 from dualstate_hub.models import CheckpointFile, RepoRef, TrainingRun
 
@@ -166,6 +167,27 @@ def test_training_run_methods_and_error_mapping() -> None:
         api.create_repo("alice/m", repo_type="model", run_id=RUN_ID)
 
 
+def test_validate_node_id_accepts_safe_ids_and_rejects_paths() -> None:
+    assert validate_node_id("client-0") == "client-0"
+    assert validate_node_id("Site_1.A") == "Site_1.A"
+    assert validate_node_id("a" * 64) == "a" * 64
+    for bad in (
+        "",
+        "..",
+        "../client",
+        "client/0",
+        "client 0",
+        "-client",
+        ".client",
+        "a..b",
+        "a..",
+        "a...b",
+        "a" * 65,
+    ):
+        with pytest.raises(CheckpointManifestError):
+            validate_node_id(bad)
+
+
 def test_manifest_helpers_and_validation(tmp_path: Path) -> None:
     assert infer_kind("round-0001/adapter.safetensors") == "checkpoint"
     assert infer_kind("round-0001/config.json") == "config"
@@ -200,6 +222,27 @@ def test_manifest_helpers_and_validation(tmp_path: Path) -> None:
     assert manifest.round == 1
     assert manifest.metrics == {"loss": 1.2, "name": "run"}
     assert manifest.files[0].sha256 == digest
+    nested = build_upload_manifest(
+        "round-0001",
+        [
+            CheckpointFile(
+                path="round-0001/nodes/client-0/history.csv",
+                kind="metric",
+                bytes=6,
+                sha256=digest,
+            ),
+            CheckpointFile(
+                path="round-0001/nodes/client-0/summary.json",
+                kind="metric",
+                bytes=6,
+                sha256=digest,
+            ),
+        ],
+    )
+    assert [entry.path for entry in nested.files] == [
+        "round-0001/nodes/client-0/history.csv",
+        "round-0001/nodes/client-0/summary.json",
+    ]
     serialized_legacy = json.loads(manifest_to_json(manifest))
     assert "primary_metric" not in serialized_legacy
     assert "metric_meta" not in serialized_legacy
@@ -546,6 +589,56 @@ def test_push_checkpoint_builds_manifests_and_uploads(tmp_path: Path) -> None:
     assert any(
         method == "POST" and "/api/checkpoints/alice/ckpt/tag/" in path for method, path, _ in calls
     )
+
+
+def test_push_checkpoint_accepts_nested_node_metric_paths(tmp_path: Path) -> None:
+    src = tmp_path / "out"
+    node_dir = src / "nodes" / "client-0"
+    node_dir.mkdir(parents=True)
+    (src / "history.csv").write_bytes(b"step,epoch,loss\n1,1,0.5\n")
+    payload = b"step,epoch,loss\n1,1,0.4\n"
+    (node_dir / "history.csv").write_bytes(payload)
+    (node_dir / "summary.json").write_bytes(b'{"total_steps": 1}\n')
+
+    manifests: dict[str, dict] = {}
+    blobs: dict[str, bytes] = {}
+    calls: list[tuple[str, str, object]] = []
+    api = DualStateApi(
+        token="dshub_test",
+        transport=_push_handler(manifests, blobs, calls),
+    )
+    upload = api.push_checkpoint(
+        RUN_ID,
+        local_dir=src,
+        repo="alice/ckpt",
+        metrics={"loss": 0.5},
+        artifacts={
+            "history.csv": "metric",
+            "nodes/client-0/history.csv": "metric",
+            "nodes/client-0/summary.json": "metric",
+        },
+    )
+    assert upload.label == "round-0001"
+    assert {entry.path for entry in upload.files} == {
+        "round-0001/history.csv",
+        "round-0001/nodes/client-0/history.csv",
+        "round-0001/nodes/client-0/summary.json",
+    }
+    manifest = _pushed_manifest(manifests, blobs, "round-0001")
+    assert manifest["metrics"] == {"loss": 0.5}
+    by_path = {entry["path"]: entry for entry in manifest["files"]}
+    assert set(by_path) == {
+        "round-0001/history.csv",
+        "round-0001/nodes/client-0/history.csv",
+        "round-0001/nodes/client-0/summary.json",
+    }
+    assert by_path["round-0001/nodes/client-0/history.csv"] == {
+        "path": "round-0001/nodes/client-0/history.csv",
+        "kind": "metric",
+        "bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+    assert all(entry["kind"] == "metric" for entry in by_path.values())
 
 
 def test_push_checkpoint_uses_next_label_and_rejects_reuse(tmp_path: Path) -> None:

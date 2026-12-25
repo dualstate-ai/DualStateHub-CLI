@@ -26,9 +26,12 @@ from dualstate_hub.checkpoint import (
     infer_kind,
     next_label_with_prefix,
     validate_kind,
+    validate_node_id,
 )
+from dualstate_hub.errors import CheckpointManifestError
 from dualstate_hub.training._archive import (
     build_metrics_files,
+    build_node_metrics_files,
     is_scalar,
     merge_history,
     scalars_from_logs,
@@ -188,6 +191,9 @@ class CheckpointReporter:
 
         self.errors: list[Exception] = []
         self._rows: list[dict[str, Any]] = []
+        self._node_rows: dict[str, list[dict[str, Any]]] = {}
+        self._node_last_steps: dict[str, int | None] = {}
+        self._node_ids: dict[str, str] = {}
         self._started_at = time.time()
         self._last_step: int | None = None
         self._saves = 0
@@ -198,6 +204,9 @@ class CheckpointReporter:
     def begin(self) -> None:
         """Reset per-fit buffers and the runtime clock."""
         self._rows = []
+        self._node_rows = {}
+        self._node_last_steps = {}
+        self._node_ids = {}
         self._started_at = time.time()
         self._last_step = None
 
@@ -214,12 +223,43 @@ class CheckpointReporter:
         if step is None:
             step = 0 if self._last_step is None else self._last_step + 1
         self._last_step = step
-        self._record(step, epoch, cleaned)
+        self._record_into(self._rows, step, epoch, cleaned)
 
-    def _record(
-        self, step: int, epoch: int | float | None, scalars: dict[str, int | float]
+    def log_node(
+        self,
+        node_id: str,
+        scalars: Mapping[str, object],
+        step: int | None = None,
+        epoch: int | float | None = None,
     ) -> None:
-        for row in self._rows:
+        """Record one participant's scalar history independently of the root curve."""
+        validated = validate_node_id(node_id)
+        key = validated.lower()
+        existing = self._node_ids.get(key)
+        if existing is not None and existing != validated:
+            raise CheckpointManifestError(
+                f"duplicate node id '{validated}' collides with '{existing}'"
+            )
+        if existing is None:
+            self._node_ids[key] = validated
+        cleaned = scalars_from_logs(dict(scalars))
+        if not cleaned:
+            return
+        rows = self._node_rows.setdefault(validated, [])
+        last_step = self._node_last_steps.get(validated)
+        if step is None:
+            step = 1 if last_step is None else last_step + 1
+        self._node_last_steps[validated] = step
+        self._record_into(rows, step, epoch, cleaned)
+
+    @staticmethod
+    def _record_into(
+        rows: list[dict[str, Any]],
+        step: int,
+        epoch: int | float | None,
+        scalars: dict[str, int | float],
+    ) -> None:
+        for row in rows:
             if row.get("step") == step:
                 if epoch is not None:
                     row["epoch"] = epoch
@@ -228,7 +268,7 @@ class CheckpointReporter:
         new_row: dict[str, Any] = {"step": step, **scalars}
         if epoch is not None:
             new_row["epoch"] = epoch
-        self._rows.append(new_row)
+        rows.append(new_row)
 
     def _get_api(self) -> Any:
         if self._api is None:
@@ -357,6 +397,16 @@ class CheckpointReporter:
                 final=final,
                 runtime_seconds=runtime,
                 log_text=log_text,
+            )
+            archive.update(
+                build_node_metrics_files(
+                    {
+                        node_id: node_rows
+                        for node_id, node_rows in self._node_rows.items()
+                        if node_rows
+                    },
+                    runtime_seconds=runtime,
+                )
             )
             staging = Path(tempfile.mkdtemp(prefix="dshub_train_upload_"))
             kinds: dict[str, str] = {}

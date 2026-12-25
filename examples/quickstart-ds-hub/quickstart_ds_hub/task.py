@@ -270,29 +270,42 @@ def get_model(
         )
 
 
-def train_fn(net, trainloader, epochs, device) -> tuple[float, float]:
+def train_fn(net, trainloader, epochs, device) -> tuple[float, float, list[dict[str, float]]]:
     optimizer = AdamW(net.parameters(), lr=5e-5)
     net.train()
     total_loss = 0.0
     correct = 0
     seen = 0
+    step = 0
+    history: list[dict[str, float]] = []
     for _ in range(epochs):
         for batch in trainloader:
             batch = {k: v.to(device) for k, v in batch.items()}
             outputs = net(**batch)
             loss = outputs.loss
             batch_size = len(batch["labels"])
+            batch_loss = float(loss.item())
             with torch.no_grad():
                 predictions = torch.argmax(outputs.logits, dim=-1)
-                total_loss += float(loss.item()) * batch_size
-                correct += int((predictions == batch["labels"]).sum().item())
+                batch_correct = int((predictions == batch["labels"]).sum().item())
+                batch_accuracy = batch_correct / batch_size if batch_size else 0.0
+                total_loss += batch_loss * batch_size
+                correct += batch_correct
                 seen += batch_size
+            step += 1
+            history.append(
+                {
+                    "step": step,
+                    "train_loss": batch_loss,
+                    "train_accuracy": batch_accuracy,
+                }
+            )
             loss.backward()
             optimizer.step()
             optimizer.zero_grad()
     if seen == 0:
-        return 0.0, 0.0
-    return total_loss / seen, correct / seen
+        return 0.0, 0.0, []
+    return total_loss / seen, correct / seen, history
 
 
 def test_fn(net, testloader, device) -> tuple[float, float]:

@@ -339,7 +339,9 @@ plus an end-of-run metrics archive:
 | `history.csv` | `metric` | One row per logged step: step, epoch, and every scalar the trainer/provider emitted. |
 | `summary.json` | `metric` | Last/min/max per key, final values, total steps, runtime. |
 | `config.json` | `config` | Merged `TrainingArguments`, model config, framework version pins, datasets, with credential-like keys (including camelCase and plural forms) and credential-shaped values replaced by `<REDACTED>`. Model and training parameters that only mention tokens (`image_token_index`, `max_new_tokens`, `tokenizer_class`, ...) are preserved; `hub_token` and other secret-bearing parameters are redacted. |
-| `system.jsonl` | `log` | Optional GPU/CPU/VRAM/temperature samples, written only when at least one row carries a resource metric. |
+| `system.jsonl` | `log` | Optional GPU/CPU/VRAM/temperature samples, written only when at least one row carries a resource metric; root-only. |
+| `nodes/<node-id>/history.csv` | `metric` | Optional per-participant history recorded with `CheckpointReporter.log_node()`; same schema as root `history.csv`, steps restart at 1 each round. Root `history.csv` remains the aggregate curve. |
+| `nodes/<node-id>/summary.json` | `metric` | Optional per-node last/min/max summary; explicitly declared `metric` even though `.json` defaults to `config`. |
 | `train.log` | `log` | Written from `CheckpointReporter.save(log_text=...)`; the callback only includes a log if you declare it in `artifacts` (it then lands under `extra/`). UTF-8 text uploaded with kind `log` has credential patterns replaced by `<REDACTED>` before staging. |
 
 `saved/` (the checkpoint directory copied from `files=`) and `extra/` (declared
@@ -393,6 +395,19 @@ Key arguments and methods:
   reporter computes the next `<prefix>-NNNN` from existing uploads.
 - `log(scalars, step=None, epoch=None)` buffers finite numeric scalars; `step`
   auto-increments when omitted.
+- `log_node(node_id, scalars, step=None, epoch=None)` buffers one participant's
+  curve (`node_id` matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` with no `..`;
+  case-insensitive duplicates within a round are rejected). Node buffers and
+  step counters are independent of root `log()`, omitted node steps
+  auto-increment from 1, and `begin()` resets both. `save()` writes
+  `nodes/<node-id>/history.csv` (same `step,epoch,<scalars>` schema) and
+  `nodes/<node-id>/summary.json`, declaring both as kind `metric` in the upload
+  manifest; root `history.csv`, `summary.json`, `manifest.metrics` and
+  `system.jsonl` remain aggregate/root-only. The reporter never auto-aggregates
+  node rows into the root curve — the caller/strategy owns weighting. If you
+  write node files with raw `push_checkpoint` instead, declare them in
+  `artifacts={"nodes/<node-id>/summary.json": "metric", ...}` because `.json`
+  otherwise defaults to kind `config`.
 - `save(files=None, *, label=None, round=None, step=None, metrics=None,
   config=None, log_text=None, primary_metric=None, metric_meta=None)` uploads one
   archive; `files` may be a directory or list of paths copied under `saved/`.
@@ -548,6 +563,15 @@ With `background=True` uploads stay off the training critical path: a hub outage
 is recorded in `reporter.errors` instead of aborting the round. Labels are
 immutable; a repeated label is refused with a 409, so use a fresh `round-NNNN`
 per round or one checkpoint repository per participant/site.
+
+To keep both the aggregate curve and each participant's curve in one upload,
+call `reporter.log_node(f"client-{node_index}", scalars, step=step, epoch=round_id + 1)`
+alongside `reporter.log(...)`. `CheckpointReporter.save()` emits
+`<label>/nodes/<node-id>/history.csv` and `<label>/nodes/<node-id>/summary.json`
+as kind `metric`, while root `history.csv` stays the aggregate mean. The same
+layout works for Flower, NVIDIA FLARE, and custom federated loops; FLARE's
+one-repository-per-site layout also remains valid (the Hub uses repository
+identity as the participant when no node files are present).
 
 #### NVIDIA FLARE
 

@@ -2,6 +2,25 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.4.4
+
+### Federated metrics
+
+- Added per-node/per-client history curves. `CheckpointReporter.log_node()`
+  records participant scalars with independent per-node buffers and step
+  counters, `validate_node_id()` enforces safe ids and rejects case-insensitive
+  collisions, and `save()` emits `nodes/<node-id>/history.csv` and
+  `nodes/<node-id>/summary.json` declared as kind `metric` while root
+  `history.csv`, `summary.json`, `manifest.metrics`, and `system.jsonl` remain
+  aggregate/root-only.
+- Updated `quickstart-ds-hub` and `flowertune-llm-ds-hub` to send stable
+  `client-id` values on train and evaluate replies and preserve per-client
+  train/eval curves across unequal step counts, partial train/eval
+  participation, invalid ids, and missing step payloads.
+- Documented the provider-neutral per-node history layout for Flower, NVIDIA
+  FLARE, and custom federated loops, including the explicit `metric` kind
+  requirement for raw `push_checkpoint` callers.
+
 ## 0.4.3
 
 ### Examples

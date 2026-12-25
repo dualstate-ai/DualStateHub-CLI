@@ -6,12 +6,14 @@ https://github.com/adap/flower/tree/main/examples/flowertune-llm
 
 from __future__ import annotations
 
+import json
 import os
 import warnings
 from pathlib import Path
 
-from flwr.app import ArrayRecord, Context, Message, MetricRecord, RecordDict
+from flwr.app import ArrayRecord, ConfigRecord, Context, Message, MetricRecord, RecordDict
 from flwr.clientapp import ClientApp
+from transformers import TrainerCallback
 from trl import SFTConfig, SFTTrainer
 
 from .dataset import load_data, load_eval_data
@@ -29,6 +31,30 @@ os.environ["TOKENIZERS_PARALLELISM"] = "true"
 warnings.filterwarnings("ignore", category=UserWarning)
 
 app = ClientApp()
+
+
+class _StepHistoryCallback(TrainerCallback):
+    def __init__(self) -> None:
+        self.rows: list[dict[str, float]] = []
+
+    def on_log(self, args, state, control, logs=None, **kwargs) -> None:
+        if not logs:
+            return None
+        loss = logs.get("loss")
+        if isinstance(loss, bool) or not isinstance(loss, (int, float)):
+            return None
+        raw_step = getattr(state, "global_step", None)
+        if isinstance(raw_step, int) and raw_step > 0:
+            step = raw_step
+        else:
+            step = len(self.rows) + 1
+        row: dict[str, float] = {"step": step, "train_loss": float(loss)}
+        for key in ("learning_rate", "grad_norm"):
+            value = logs.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                row[key] = float(value)
+        self.rows.append(row)
+        return None
 
 
 def _model_kwargs(run_config: dict) -> dict:
@@ -116,6 +142,8 @@ def train(msg: Message, context: Context) -> Message:
         train_dataset=trainset,
         processing_class=tokenizer,
     )
+    history_callback = _StepHistoryCallback()
+    trainer.add_callback(history_callback)
     results = trainer.train()
 
     model_record = ArrayRecord(get_adapter_state_dict(model))
@@ -125,7 +153,18 @@ def train(msg: Message, context: Context) -> Message:
             "num-examples": len(trainset),
         }
     )
-    content = RecordDict({"arrays": model_record, "metrics": metrics})
+    content = RecordDict(
+        {
+            "arrays": model_record,
+            "metrics": metrics,
+            "config": ConfigRecord(
+                {
+                    "client-id": f"client-{partition_id}",
+                    "step-metrics": json.dumps(history_callback.rows),
+                }
+            ),
+        }
+    )
     return Message(content=content, reply_to=msg)
 
 
@@ -151,7 +190,13 @@ def evaluate(msg: Message, context: Context) -> Message:
     )
     if len(evalset) == 0:
         metrics = MetricRecord({"num-examples": 0, "loss": 0.0})
-        return Message(content=RecordDict({"metrics": metrics}), reply_to=msg)
+        content = RecordDict(
+            {
+                "metrics": metrics,
+                "config": ConfigRecord({"client-id": f"client-{partition_id}"}),
+            }
+        )
+        return Message(content=content, reply_to=msg)
     tokenizer = get_tokenizer(
         model_name,
         revision=str(run_config.get("model.revision", "main")),
@@ -183,5 +228,10 @@ def evaluate(msg: Message, context: Context) -> Message:
     trainer_metrics = trainer.evaluate()
     loss = float(trainer_metrics.get("eval_loss", 0.0))
     metrics = MetricRecord({"num-examples": len(evalset), "loss": loss})
-    content = RecordDict({"metrics": metrics})
+    content = RecordDict(
+        {
+            "metrics": metrics,
+            "config": ConfigRecord({"client-id": f"client-{partition_id}"}),
+        }
+    )
     return Message(content=content, reply_to=msg)
