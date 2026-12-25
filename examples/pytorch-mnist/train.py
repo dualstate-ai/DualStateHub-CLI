@@ -201,10 +201,11 @@ def train(
 def main() -> None:
     args = build_parser().parse_args()
     use_temp = args.output_dir is None
-    out_dir = Path(tempfile.mkdtemp(prefix="dshub-pytorch-mnist-"))
     if args.output_dir:
         out_dir = Path(args.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        out_dir = Path(tempfile.mkdtemp(prefix="dshub-pytorch-mnist-"))
     try:
         history, snapshots, info = train(out_dir, quick=args.quick)
         if args.dry_run:

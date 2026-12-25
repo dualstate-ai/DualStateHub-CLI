@@ -57,6 +57,8 @@ class _RecordingApi:
             "repo": kwargs.get("repo"),
             "label": kwargs.get("label"),
             "metrics": dict(kwargs.get("metrics") or {}),
+            "primary_metric": kwargs.get("primary_metric"),
+            "metric_meta": kwargs.get("metric_meta"),
             "artifacts": dict(kwargs.get("artifacts") or {}),
             "files": sorted(
                 p.relative_to(local_dir).as_posix() for p in local_dir.rglob("*") if p.is_file()
@@ -266,6 +268,32 @@ def test_callback_redacts_secrets_in_uploaded_config(tmp_path: Path) -> None:
     assert config["training_args"]["nested"]["password"] == "<REDACTED>"
     assert config["training_args"]["nested"]["max_new_tokens"] == 128
     assert config["run_metadata"]["access_token"] == "<REDACTED>"
+
+
+def test_callback_passes_primary_metric_and_metric_meta(tmp_path: Path) -> None:
+    api = _RecordingApi()
+    meta = {
+        "hub_token": {
+            "label": "Token throughput",
+            "role": "count",
+            "split": "train",
+            "direction": "higher",
+        }
+    }
+    args = SimpleNamespace(output_dir=str(tmp_path), report_to="none")
+    callback = DualStateCheckpointCallback(
+        api,
+        run_id="run_x",
+        repo="alice/ckpt",
+        primary_metric="val_accuracy",
+        metric_meta=meta,
+    )
+    callback.on_train_begin(args, _state(), None)
+    callback.on_log(args, _state(1), None, logs={"loss": 1.0})
+    callback.on_train_end(args, _state(1), None)
+    snapshot = api.pushes[0][1]
+    assert snapshot["primary_metric"] == "val_accuracy"
+    assert snapshot["metric_meta"] == meta
 
 
 def test_callback_uploads_on_save_only_when_enabled(tmp_path: Path) -> None:

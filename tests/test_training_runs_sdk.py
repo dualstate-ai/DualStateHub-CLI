@@ -246,6 +246,12 @@ def test_manifest_helpers_and_validation(tmp_path: Path) -> None:
         {"metric_meta": {"loss": {"split": "dev"}}},
         {"metric_meta": {"loss": {"direction": "up"}}},
         {"metric_meta": {"loss": {"label": "x" * 65}}},
+        {"metric_meta": {"loss": {"role": []}}},
+        {"metric_meta": {"loss": {"split": {}}}},
+        {"metric_meta": {"loss": {"direction": []}}},
+        {"metric_meta": {"loss": {"label": []}}},
+        {"metric_meta": {f"m{i}": {"role": "loss"} for i in range(65)}},
+        {"metric_meta": {f"metric_{i}": {"label": "é" * 64} for i in range(64)}},
     ):
         with pytest.raises(CheckpointManifestError):
             build_upload_manifest("round-0001", [], **bad_kwargs)
@@ -268,6 +274,18 @@ def test_manifest_helpers_and_validation(tmp_path: Path) -> None:
         "tokens_per_second": 125.0,
         "note": "<REDACTED>",
     }
+
+    bypass_meta = {
+        "hub_token": {
+            "label": "Token throughput",
+            "role": "count",
+            "split": "train",
+            "direction": "higher",
+        }
+    }
+    bypass_manifest = build_upload_manifest("round-0001", [], metric_meta=bypass_meta)
+    assert bypass_manifest.metric_meta == bypass_meta
+    assert json.loads(manifest_to_json(bypass_manifest))["metric_meta"] == bypass_meta
 
     with pytest.raises(CheckpointManifestError):
         build_upload_manifest(
@@ -457,11 +475,17 @@ def test_push_checkpoint_builds_manifests_and_uploads(tmp_path: Path) -> None:
         repo="alice/ckpt",
         kind="checkpoint",
         metrics={"loss": 0.5},
+        primary_metric="val_accuracy",
+        metric_meta={"val_accuracy": {"role": "accuracy", "split": "val", "direction": "higher"}},
     )
     assert upload.label == "round-0001"
     assert upload.repo_id == "alice/ckpt"
     assert upload.round == 1
     assert upload.metrics == {"loss": 0.5}
+    assert upload.primary_metric == "val_accuracy"
+    assert upload.metric_meta == {
+        "val_accuracy": {"role": "accuracy", "split": "val", "direction": "higher"}
+    }
     assert {entry.path for entry in upload.files} == {
         "round-0001/out/adapter.safetensors",
         "round-0001/out/metrics.json",
@@ -508,6 +532,10 @@ def test_push_checkpoint_builds_manifests_and_uploads(tmp_path: Path) -> None:
     assert upload_manifest["label"] == "round-0001"
     assert upload_manifest["round"] == 1
     assert upload_manifest["metrics"] == {"loss": 0.5}
+    assert upload_manifest["primary_metric"] == "val_accuracy"
+    assert upload_manifest["metric_meta"] == {
+        "val_accuracy": {"role": "accuracy", "split": "val", "direction": "higher"}
+    }
     by_path = {entry["path"]: entry for entry in upload_manifest["files"]}
     assert by_path["round-0001/out/adapter.safetensors"]["kind"] == "checkpoint"
     assert by_path["round-0001/out/adapter.safetensors"]["bytes"] == len(b"weights-bytes")
@@ -730,6 +758,10 @@ def test_list_checkpoint_uploads_parses_summary() -> None:
                 "created_at": "2026-12-22T10:00:00Z",
                 "bytes": 2048,
                 "metrics": {"loss": 1.2},
+                "primary_metric": "val_accuracy",
+                "metric_meta": {
+                    "val_accuracy": {"role": "accuracy", "split": "val", "direction": "higher"}
+                },
             }
         ],
         "latest_label": "round-0001",
@@ -746,6 +778,10 @@ def test_list_checkpoint_uploads_parses_summary() -> None:
     assert len(uploads) == 1
     assert uploads[0].label == "round-0001"
     assert uploads[0].metrics == {"loss": 1.2}
+    assert uploads[0].primary_metric == "val_accuracy"
+    assert uploads[0].metric_meta == {
+        "val_accuracy": {"role": "accuracy", "split": "val", "direction": "higher"}
+    }
 
     with pytest.raises(ValueError):
         api.list_checkpoint_uploads("alice/ckpt", repo_type="model")

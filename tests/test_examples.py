@@ -189,3 +189,18 @@ def test_quick_dry_runs_use_the_offline_fixture(tmp_path: Path) -> None:
     assert config["primary_metric"] == "val_accuracy"
     # Quick mode never downloads or creates compressed MNIST archives.
     assert not list((fixture / "MNIST" / "raw").glob("*.gz"))
+
+
+def test_custom_quick_fails_fast_without_fixture(tmp_path: Path) -> None:
+    empty_data = tmp_path / "empty-data"
+    result = _run_quick_dry_run(
+        "custom-mnist-mlp",
+        "custom",
+        EXAMPLE_SCRIPTS["custom-mnist-mlp"][1],
+        tmp_path / "out",
+        empty_data,
+    )
+    assert result.returncode != 0
+    assert "--quick requires an existing IDX fixture" in result.stderr
+    assert not list(empty_data.rglob("*.gz"))
+    assert not list(empty_data.rglob("*.part"))

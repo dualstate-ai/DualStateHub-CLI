@@ -88,11 +88,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def ensure_idx_file(name: str) -> Path:
+def ensure_idx_file(name: str, *, quick: bool = False) -> Path:
     """Return the uncompressed IDX file, downloading and verifying its gzip once."""
     raw_path = RAW_DIR / name
     if raw_path.is_file():
         return raw_path
+    if quick:
+        raise FileNotFoundError(
+            f"--quick requires an existing IDX fixture at {raw_path}; "
+            "place uncompressed MNIST files in DSHUB_EXAMPLES_DATA/MNIST/raw"
+        )
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     gz_path = RAW_DIR / f"{name}.gz"
     if not gz_path.is_file():
@@ -118,10 +123,10 @@ def ensure_idx_file(name: str) -> Path:
     return raw_path
 
 
-def read_idx_images(name: str):
+def read_idx_images(name: str, *, quick: bool = False):
     import numpy as np
 
-    path = ensure_idx_file(name)
+    path = ensure_idx_file(name, quick=quick)
     data = path.read_bytes()
     if len(data) < 16:
         raise RuntimeError(f"{path} is too short for an IDX image file")
@@ -134,10 +139,10 @@ def read_idx_images(name: str):
     return pixels.reshape(count, rows * cols).astype(np.float32) / 255.0
 
 
-def read_idx_labels(name: str):
+def read_idx_labels(name: str, *, quick: bool = False):
     import numpy as np
 
-    path = ensure_idx_file(name)
+    path = ensure_idx_file(name, quick=quick)
     data = path.read_bytes()
     if len(data) < 8:
         raise RuntimeError(f"{path} is too short for an IDX label file")
@@ -150,11 +155,11 @@ def read_idx_labels(name: str):
     return labels.astype(np.int64)
 
 
-def load_mnist():
-    x_train = read_idx_images("train-images-idx3-ubyte")
-    y_train = read_idx_labels("train-labels-idx1-ubyte")
-    x_val = read_idx_images("t10k-images-idx3-ubyte")
-    y_val = read_idx_labels("t10k-labels-idx1-ubyte")
+def load_mnist(*, quick: bool = False):
+    x_train = read_idx_images("train-images-idx3-ubyte", quick=quick)
+    y_train = read_idx_labels("train-labels-idx1-ubyte", quick=quick)
+    x_val = read_idx_images("t10k-images-idx3-ubyte", quick=quick)
+    y_val = read_idx_labels("t10k-labels-idx1-ubyte", quick=quick)
     if len(x_train) != len(y_train) or len(x_val) != len(y_val):
         raise RuntimeError("MNIST image and label counts do not match")
     return x_train, y_train, x_val, y_val
@@ -265,7 +270,7 @@ def train(
     hidden_units = QUICK_HIDDEN_UNITS if quick else HIDDEN_UNITS
     upload_epochs = set(QUICK_UPLOAD_EPOCHS if quick else UPLOAD_EPOCHS)
 
-    x_train, y_train, x_val, y_val = load_mnist()
+    x_train, y_train, x_val, y_val = load_mnist(quick=quick)
     model = MLP(x_train.shape[1], hidden_units, 10, SEED)
     rng = np.random.default_rng(SEED)
 
@@ -345,10 +350,11 @@ def train(
 def main() -> None:
     args = build_parser().parse_args()
     use_temp = args.output_dir is None
-    out_dir = Path(tempfile.mkdtemp(prefix="dshub-custom-mnist-mlp-"))
     if args.output_dir:
         out_dir = Path(args.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        out_dir = Path(tempfile.mkdtemp(prefix="dshub-custom-mnist-mlp-"))
     try:
         history, snapshots, info = train(out_dir, quick=args.quick)
         if args.dry_run:

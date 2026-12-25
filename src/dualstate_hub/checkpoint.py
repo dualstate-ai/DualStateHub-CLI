@@ -197,9 +197,8 @@ def clean_metric_meta(
         return None
     if len(meta) > METRIC_META_MAX_ENTRIES:
         raise CheckpointManifestError("manifest metric_meta has more than 64 entries")
-    if len(json.dumps(meta, separators=(",", ":")).encode("utf-8")) > METRIC_META_MAX_BYTES:
-        raise CheckpointManifestError("manifest metric_meta exceeds 16 KiB")
     allowed = {"label", "role", "split", "direction"}
+    cleaned: dict[str, dict[str, object]] = {}
     for key, entry in meta.items():
         if not isinstance(key, str) or not key.strip() or len(key) > 128:
             raise CheckpointManifestError(
@@ -207,7 +206,7 @@ def clean_metric_meta(
             )
         if not isinstance(entry, dict):
             raise CheckpointManifestError(f"manifest metric_meta['{key}'] must be an object")
-        unknown = sorted(set(entry) - allowed)
+        unknown = [field for field in entry if field not in allowed]
         if unknown:
             raise CheckpointManifestError(
                 f"manifest metric_meta['{key}'] has unknown field '{unknown[0]}'"
@@ -222,16 +221,22 @@ def clean_metric_meta(
                 raise CheckpointManifestError(
                     f"manifest metric_meta['{key}'].label exceeds 64 characters"
                 )
-        role = entry.get("role")
-        if role is not None and role not in METRIC_ROLES:
-            raise CheckpointManifestError(f"manifest metric_meta['{key}'].role is invalid")
-        split = entry.get("split")
-        if split is not None and split not in METRIC_SPLITS:
-            raise CheckpointManifestError(f"manifest metric_meta['{key}'].split is invalid")
-        direction = entry.get("direction")
-        if direction is not None and direction not in METRIC_DIRECTIONS:
-            raise CheckpointManifestError(f"manifest metric_meta['{key}'].direction is invalid")
-    return {str(key): dict(entry) for key, entry in meta.items()}
+        for field, choices in (
+            ("role", METRIC_ROLES),
+            ("split", METRIC_SPLITS),
+            ("direction", METRIC_DIRECTIONS),
+        ):
+            value = entry.get(field)
+            if value is not None and (not isinstance(value, str) or value not in choices):
+                raise CheckpointManifestError(f"manifest metric_meta['{key}'].{field} is invalid")
+        cleaned[key] = dict(entry)
+    try:
+        encoded = json.dumps(cleaned, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise CheckpointManifestError("manifest metric_meta must be JSON-serializable") from exc
+    if len(encoded) > METRIC_META_MAX_BYTES:
+        raise CheckpointManifestError("manifest metric_meta exceeds 16 KiB")
+    return cleaned
 
 
 def _ref_dict(ref: RepoRef | dict[str, object] | None) -> dict[str, object] | None:

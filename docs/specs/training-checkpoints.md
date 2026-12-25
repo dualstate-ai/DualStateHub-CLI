@@ -260,7 +260,8 @@ The package imports no training library at module load; importing
 - `DualStateCheckpointCallback(api=None, *, run_id=None, repo=None,
   framework=None, mode=None, label_prefix=None, every_n_rounds=None,
   every_n_steps=None, upload_on_save=True, artifacts=None, metrics_source=None,
-  namespace=None, metadata=None, fail_on_error=False, background=False)` returns
+  namespace=None, metadata=None, primary_metric=None, metric_meta=None,
+  fail_on_error=False, background=False)` returns
   a `transformers.TrainerCallback` subclass instance that wraps a
   `CheckpointReporter` instead of duplicating merge/label/flush logic. When it
   auto-creates a run it defaults `framework="trl"` (unless `framework` or
@@ -329,8 +330,9 @@ The package imports no training library at module load; importing
     label collide: use one checkpoint repo per site or site-suffixed labels such
     as `site1-round-0001` with explicit `round=`/`--round` so `manifest.round`
     still orders the hub timeline. The hub viewer reads `<label>/history.csv` and
-    `summary.json`; FLARE `metrics_summary.json` and `round_metrics.jsonl` are not
-    parsed by the current chart parser. Default FLARE recipes overwrite
+    `summary.json`; when both are absent it also parses FLARE
+    `metrics_summary.json` and `round_metrics.jsonl` if those files are listed in
+    the upload manifest or repository tree. Default FLARE recipes overwrite
     `FL_global_model.pt` each round rather than keeping per-round global
     checkpoints; use client-local per-round uploads or a server-side
     persistor/event listener to snapshot the global model, and keep uploads off

@@ -504,9 +504,9 @@ reference outputs:
 
 | Example | Framework id | What it demonstrates |
 | :-- | :-- | :-- |
-| [`pytorch-mnist`](../examples/pytorch-mnist/README.md) | `pytorch` | Two-layer MLP on a small MNIST subset, one reporter upload per epoch |
-| [`sklearn-iris`](../examples/sklearn-iris/README.md) | `sklearn` | Scaled logistic regression with `skops`, JSON config, and text report |
-| [`custom-linear-regression`](../examples/custom-linear-regression/README.md) | `custom` | Dependency-free pure Python gradient descent with trainer metadata |
+| [`pytorch-mnist`](../examples/pytorch-mnist/README.md) | `pytorch` | 512-unit MLP on the official 60,000/10,000 MNIST split, uploads at epochs 2, 5, and 10 |
+| [`sklearn-digits`](../examples/sklearn-digits/README.md) | `sklearn` | StandardScaler + SGDClassifier log-loss on a frozen digits split, portable `skops` snapshots |
+| [`custom-mnist-mlp`](../examples/custom-mnist-mlp/README.md) | `custom` | Two-layer NumPy MLP with Adam, `.npz` snapshots, and the pinned `custom` dependency group |
 
 Each script supports `--dry-run` to train and print metrics without a token, and
 `--organization`, `--repo`, and `--run-id` to target a specific run or namespace.
@@ -602,10 +602,11 @@ FLARE caveats:
   per site, site-suffixed labels such as `site1-round-0001` with explicit
   `round=` / `--round` (so `manifest.round` still orders the hub timeline), or a
   single server-side uploader.
-- The hub viewer reads `<label>/history.csv` and `summary.json`; FLARE's native
-  `metrics_summary.json` and `round_metrics.jsonl` are not parsed. The reporter
-  writes hub-compatible files; upload the FLARE files as extra metric/log files
-  if you want them archived.
+- The hub viewer reads `<label>/history.csv` and `summary.json`; when both are
+  absent it also parses FLARE's native `metrics_summary.json` and
+  `round_metrics.jsonl` if those files are listed in the upload manifest or
+  repository tree. The reporter writes hub-compatible files; list the FLARE files
+  as metric artifacts when you also want them parsed.
 - Default FLARE recipes (`PTFileModelPersistor`) overwrite `FL_global_model.pt`
   every round instead of keeping immutable per-round global checkpoints. Start
   with client-local per-round uploads or the downloaded final artifacts, and use

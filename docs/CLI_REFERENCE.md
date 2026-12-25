@@ -453,10 +453,11 @@ ds_hub checkpoint push ./round-1 --run <run-id> --repo alice/site1-flare \
   --file metric=history.csv --file metric=summary.json
 ```
 
-- The hub viewer reads `<label>/history.csv` and `summary.json`; FLARE's native
-  `metrics_summary.json` and `round_metrics.jsonl` are not parsed. Upload
-  hub-compatible files (the Python reporter writes them) or attach the FLARE files
-  as metric/log artifacts for archiving.
+- The hub viewer reads `<label>/history.csv` and `summary.json`; when both are
+  absent it also parses FLARE's native `metrics_summary.json` and
+  `round_metrics.jsonl` if those files are listed in the upload manifest or
+  repository tree. Upload hub-compatible files (the Python reporter writes them)
+  or list the FLARE files as metric artifacts when you also want them parsed.
 - Default FLARE recipes overwrite `FL_global_model.pt` every round and do not keep
   immutable per-round global checkpoints; start with client-local per-round uploads
   or downloaded final artifacts, and use a server-side persistor/event listener to
