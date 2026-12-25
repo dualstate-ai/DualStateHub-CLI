@@ -69,7 +69,7 @@ wheels = [
 
 [[package]]
 name = "dualstate-hub"
-version = "0.4.1"
+version = "0.4.2"
 source = { directory = "../" }
 dependencies = [
     { name = "filelock" },
@@ -108,6 +108,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+custom = [
+    { name = "numpy" },
+]
 pytorch = [
     { name = "numpy" },
     { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
@@ -126,6 +129,7 @@ sklearn = [
 requires-dist = [{ name = "dualstate-hub", directory = "../" }]
 
 [package.metadata.requires-dev]
+custom = [{ name = "numpy", specifier = "==2.5.5" }]
 pytorch = [
     { name = "numpy", specifier = "==2.5.5" },
     { name = "torch", specifier = "==2.16.0", index = "https://download.pytorch.org/whl/cpu" },

@@ -52,7 +52,12 @@ the run detail; a run without references yields `null`/`[]`).
   "round": 3,
   "created_at": "2026-12-22T10:41:55Z",
   "tool": "dualstate-hub/0.3.0",
-  "metrics": {"loss": 1.23, "mean_token_accuracy": 0.69},
+  "metrics": {"loss": 1.23, "mean_token_accuracy": 0.69, "val_accuracy": 0.91},
+  "primary_metric": "val_accuracy",
+  "metric_meta": {
+    "val_loss": {"label": "Validation loss", "role": "loss", "split": "val", "direction": "lower"},
+    "mean_token_accuracy": {"role": "accuracy", "split": "train", "direction": "higher"}
+  },
   "files": [
     {"path": "round-0003/adapter_model.safetensors", "kind": "checkpoint",
      "bytes": 17825792, "sha256": "<64 lowercase hex>"}
@@ -65,13 +70,27 @@ bare 64-hex digest; `bytes` is the exact file size. The manifest describes the
 payload, not itself. Existing label directories are immutable; a new commit that
 reuses a label is refused.
 
+`primary_metric` is an optional string or `null`; when non-null its trimmed value
+is non-empty, at most 128 characters, and contains no control characters or
+newlines. `metric_meta` is an optional object or `null` mapping a metric key
+(non-empty, at most 128 characters) to an object with optional `label`
+(non-empty, at most 64 characters), `role` (`loss`, `accuracy`, `f1`,
+`precision`, `recall`, `r2`, `perplexity`, `rate`, `count`, `time`, `other`),
+`split` (`train`, `val`, `test`, or `null`), and `direction` (`lower`, `higher`,
+`neutral`). Unknown nested keys are rejected, and the object is capped at 64
+entries and 16 KiB serialized. Both fields stay optional, old manifests remain
+valid, the SDK omits them when unset or empty, and `metric_meta` is not passed
+through secret-key redaction (so `mean_token_accuracy` keeps its metadata).
+
 ## Data surfaces
 
 - `POST /api/repos/create` with `type: "checkpoint"` and optional `run_id`.
 - `GET /api/checkpoints` (requires authentication) and
   `GET /api/checkpoints/<ns>/<name>` carrying
   `"checkpoint": {valid, run_id, uploads: [{label, kind, round, step,
-  created_at, bytes, file_counts, metrics}], latest_label, next_upload_seq}`.
+  created_at, bytes, file_counts, metrics, primary_metric?, metric_meta?}],
+  latest_label, next_upload_seq}` (`primary_metric` and `metric_meta` appear only
+  when recorded on the upload manifest).
 - `POST /api/training-runs` (create), `GET /api/training-runs` (list with
   `X-Total-Count`), `GET/PATCH/DELETE /api/training-runs/<id>`,
   `POST /<id>/join`, `POST /<id>/leave`, `GET /<id>/members`,
@@ -92,8 +111,8 @@ reuses a label is refused.
   `framework = "federated"` and sets `metadata.integration = "flower"` when it
   was used. Existing production runs are discarded, so stored payloads are not
   normalized.
-- Default kind by suffix includes `.joblib`, `.pkl`, `.pickle`, `.skops` and
-  `.onnx` as `checkpoint`.
+- Default kind by suffix includes `.joblib`, `.pkl`, `.pickle`, `.skops`,
+  `.npz` and `.onnx` as `checkpoint`.
 
 ## SDK
 
@@ -107,8 +126,8 @@ reuses a label is refused.
 `download_checkpoint`.
 
 `push_checkpoint(run_id, *, local_dir, files=None, repo=None, label=None,
-kind="checkpoint", metrics=None, artifacts=None, namespace=None, tag=True,
-round=None, step=None)`:
+kind="checkpoint", metrics=None, primary_metric=None, metric_meta=None,
+artifacts=None, namespace=None, tag=True, round=None, step=None)`:
 
 1. reads the run (and its refs);
 2. resolves the repo (`namespace/name`, or `<run-tail>-<username>` under the
@@ -117,8 +136,9 @@ round=None, step=None)`:
    `run.mode in ("federated", "simulation")` and the next `upload-NNNNNN` when the
    run is local; an explicit label must not already exist (409);
 4. builds `<label>/manifest.json` (explicit `artifacts` path→kind map, otherwise
-   extension defaults; sha256/bytes; metrics; explicit `round`/`step` override
-   label-inferred values) and the root `run.json`;
+   extension defaults; sha256/bytes; metrics; optional `primary_metric` and
+   `metric_meta`; explicit `round`/`step` override label-inferred values) and the
+   root `run.json`;
 5. uploads through the chunked OCI `upload_folder` at `revision=<label>` (the
    registry materializes the commit and creates `refs/tags/<label>`);
 6. ensures the tag exists and returns `CheckpointUpload`.
@@ -134,6 +154,7 @@ ds_hub run frameworks [--json]
 ds_hub run create|list|show|join|leave|members|remove|attach|detach|archive|delete
 ds_hub checkpoint push LOCAL_DIR --run RUN_ID [--repo NS/NAME] [--label LABEL]
                         [--kind KIND] [--file KIND=PATH]... [--metrics FILE|-]
+                        [--primary-metric METRIC] [--metric-meta FILE|-]
                         [--round N] [--step N] [--tags/--no-tags] [--json]
 ds_hub checkpoint pull REPO_ID [--revision REV] [--local-dir DIR]
 ds_hub checkpoint uploads REPO_ID [--json]
@@ -143,7 +164,65 @@ ds_hub checkpoint uploads REPO_ID [--json]
 `sklearn`, `custom`, `federated`) or the legacy alias `flower`; no Typer choices
 are hardcoded. `ds_hub checkpoint push --round` / `--step` populate
 `manifest.round` / `manifest.step` for labels that do not encode them (for
-example `site1-round-0001`).
+example `site1-round-0001`). `--primary-metric` writes `manifest.primary_metric`
+and `--metric-meta` reads a JSON object file (or stdin when `--metrics` is not
+also `-`) into `manifest.metric_meta`.
+
+## Metric contract and canonical keys
+
+The hub adaptive Run metrics panel reads each upload's `history.csv`,
+`summary.json`, and `manifest.json` and uses a curated vocabulary for key names
+until a trainer declares explicit metadata. Canonical keys stay stable across
+frameworks: `train_loss`, `val_loss`, `train_accuracy`, `val_accuracy`,
+`val_macro_f1` and `val_r2`. Declare `primary_metric="val_accuracy"` (or another
+key) through the reporter or `--primary-metric`; add `metric_meta` only where a
+key needs an explicit display label or role (for example labeling `val_log_loss`
+as a validation loss).
+
+Federated runtimes share one interface: Flower, NVIDIA FLARE, and custom
+federated loops pass the same `round`, `primary_metric` and `metric_meta` through
+`CheckpointReporter` or `push_checkpoint`. The hub viewer renders every
+federated upload through one round normalizer with no provider-specific
+branching. When `history.csv` and `summary.json` are absent, the viewer also
+parses NVIDIA FLARE's native `round_metrics.jsonl` (or
+`metrics/round_metrics.jsonl`) and `metrics_summary.json` (or
+`metrics/metrics_summary.json`) if those files are listed in the upload manifest
+or repository tree; it never guesses unlisted paths.
+
+```python
+# Flower participant — same reporter interface as every other example
+with CheckpointReporter(
+    api,
+    run_id=run.id,
+    repo="alice/flower-site1",
+    mode="simulation",
+    framework="federated",
+    primary_metric="val_accuracy",
+    metric_meta={
+        "val_log_loss": {
+            "label": "Validation log loss",
+            "role": "loss",
+            "split": "val",
+            "direction": "lower",
+        }
+    },
+) as reporter:
+    reporter.log({"train_loss": 1.2, "val_log_loss": 0.9, "val_accuracy": 0.8}, step=100, epoch=1)
+    reporter.save(files="./round-0001", round=1, step=100)
+
+# NVIDIA FLARE site — 0-based FLARE round, 1-based hub label, same contract
+with CheckpointReporter(
+    api,
+    run_id=run.id,
+    repo="alice/flare-site1",
+    mode="federated",
+    framework="federated",
+    label_prefix="round",
+    primary_metric="val_accuracy",
+) as reporter:
+    reporter.log({"train_loss": 0.7, "val_accuracy": 0.87}, step=200, epoch=2)
+    reporter.save(files="./round-0002", round=r + 1, step=200)
+```
 
 `ds_hub search` stays `models|datasets|containers`; checkpoints are unindexed and
 the run page / `checkpoint uploads` is the listing.
@@ -157,9 +236,10 @@ The package imports no training library at module load; importing
 
 - `CheckpointReporter(api=None, *, run_id=None, repo=None, framework=None,
   mode="local", label_prefix=None, artifacts=None, metrics_source=None,
-  namespace=None, metadata=None, config=None, fail_on_error=False,
-  background=False)` is the transformer-free reporter for PyTorch,
-  scikit-learn, custom, and federated loops.
+  namespace=None, metadata=None, config=None, primary_metric=None,
+  metric_meta=None, fail_on_error=False, background=False)` is the
+  transformer-free reporter for PyTorch, scikit-learn, custom, and federated
+  loops.
   - `framework` and `mode` are first-class; `label_prefix` defaults from the mode
     (`round` for `federated`/`simulation`, `upload` for `local`). With the default
     label prefix, `save()` delegates label selection to `push_checkpoint`'s
@@ -168,9 +248,11 @@ The package imports no training library at module load; importing
   - `log(scalars, step=None, epoch=None)` buffers finite numeric scalars keyed by
     step (auto-incrementing when omitted).
   - `save(files=None, *, label=None, round=None, step=None, metrics=None,
-    config=None, log_text=None)` stages `history.csv`, `summary.json`, redacted
-    `config.json`, optional `system.jsonl`/`train.log`, saved files under
-    `saved/`, and declared artifacts under `extra/`, then calls `push_checkpoint`.
+    config=None, log_text=None, primary_metric=None, metric_meta=None)` stages
+    `history.csv`, `summary.json`, redacted `config.json`, optional
+    `system.jsonl`/`train.log`, saved files under `saved/`, and declared artifacts
+    under `extra/`, then calls `push_checkpoint`. Every save passes
+    `primary_metric` and `metric_meta`, with optional per-save overrides.
   - `finish()` joins pending background upload futures; `__enter__`/`__exit__`
     call it on exit. `wait()`/`drain_errors()` mirror the callback helpers.
   - Failures are logged and collected on `reporter.errors` unless
@@ -178,7 +260,8 @@ The package imports no training library at module load; importing
 - `DualStateCheckpointCallback(api=None, *, run_id=None, repo=None,
   framework=None, mode=None, label_prefix=None, every_n_rounds=None,
   every_n_steps=None, upload_on_save=True, artifacts=None, metrics_source=None,
-  namespace=None, metadata=None, fail_on_error=False, background=False)` returns
+  namespace=None, metadata=None, primary_metric=None, metric_meta=None,
+  fail_on_error=False, background=False)` returns
   a `transformers.TrainerCallback` subclass instance that wraps a
   `CheckpointReporter` instead of duplicating merge/label/flush logic. When it
   auto-creates a run it defaults `framework="trl"` (unless `framework` or
@@ -247,8 +330,9 @@ The package imports no training library at module load; importing
     label collide: use one checkpoint repo per site or site-suffixed labels such
     as `site1-round-0001` with explicit `round=`/`--round` so `manifest.round`
     still orders the hub timeline. The hub viewer reads `<label>/history.csv` and
-    `summary.json`; FLARE `metrics_summary.json` and `round_metrics.jsonl` are not
-    parsed by the current chart parser. Default FLARE recipes overwrite
+    `summary.json`; when both are absent it also parses FLARE
+    `metrics_summary.json` and `round_metrics.jsonl` if those files are listed in
+    the upload manifest or repository tree. Default FLARE recipes overwrite
     `FL_global_model.pt` each round rather than keeping per-round global
     checkpoints; use client-local per-round uploads or a server-side
     persistor/event listener to snapshot the global model, and keep uploads off

@@ -197,4 +197,4 @@ def test_upload_folder_path_in_repo_and_scoped_delete_patterns(tmp_path: Path) -
 
 def test_dynamic_version_attribute() -> None:
     assert isinstance(dualstate_hub.__version__, str)
-    assert dualstate_hub.__version__ == "0.4.1"
+    assert dualstate_hub.__version__ == "0.4.2"

@@ -295,6 +295,8 @@ the per-upload manifest).
 | `--kind KIND` | Primary artifact kind: `checkpoint`, `config`, `metric`, `log`, or `diagram` (default `checkpoint`). |
 | `--file KIND=PATH` | Declare a file under `LOCAL_DIR` with an explicit kind (repeatable). Without `--file`, files under `LOCAL_DIR` are collected with kind inference from their extension. |
 | `--metrics FILE\|-` | JSON object (or `-` for stdin) copied into the upload manifest metrics. |
+| `--primary-metric METRIC` | Metric key the trainer declares as primary; written as `manifest.primary_metric`. |
+| `--metric-meta FILE\|-` | JSON object file (or `-` for stdin when `--metrics` is not also `-`) mapping metric keys to `label`, `role`, `split`, and `direction`; written as `manifest.metric_meta`. |
 | `--round N` | Round number recorded in the manifest; needed for site-suffixed labels such as `site1-round-0001` so the hub round timeline still orders by round. |
 | `--step N` | Step number recorded in the manifest. |
 | `--tags/--no-tags` | Create the label tag after upload (default on; the OCI push normally creates it). |
@@ -310,9 +312,18 @@ are stored in `manifest.json` even when the label does not match `round-NNNN`:
 # Local run: default label upload-000001, then upload-000002, ...
 ds_hub checkpoint push ./out --run <run-id> --repo alice/pytorch-run --step 250
 
+# Canonical metric contract: declare the primary metric and metric meta
+ds_hub checkpoint push ./epoch-10 --run <run-id> --repo alice/pytorch-run \
+  --metrics ./metrics.json --primary-metric val_accuracy --metric-meta ./metric_meta.json
+
 # Federated site: site-suffixed label with an explicit round for manifest.round
 ds_hub checkpoint push ./round-1 --run <run-id> --repo alice/site1-flare \
-  --label site1-round-0001 --round 1 --step 250
+  --label site1-round-0001 --round 1 --step 250 \
+  --metrics ./metrics.json --primary-metric val_accuracy
+
+# Flower and NVIDIA FLARE share this interface; native FLARE
+# metrics_summary.json / round_metrics.jsonl are parsed by the hub viewer
+# when history.csv and summary.json are absent and the files are listed.
 
 # Inspect the catalogue and resolve legacy flower alias:
 ds_hub run frameworks --json
@@ -354,6 +365,37 @@ Create a fresh `LOCAL_DIR` per save epoch and omit `--label` for the next
 `upload-NNNNNN`, or pass `--label epoch-0001`. Each upload writes the metrics
 archive (`history.csv`, `summary.json`, redacted `config.json`) when pushed via
 the Python reporter; CLI uploads carry whichever files you place in `LOCAL_DIR`.
+Canonical metric keys stay stable across frameworks (`train_loss`, `val_loss`,
+`train_accuracy`, `val_accuracy`, `val_macro_f1`, `val_r2`): pass `--metrics`
+with those keys and declare `--primary-metric val_accuracy` so the hub panel
+leads with the run's real objective. `--metric-meta` maps a key to an explicit
+`label`, `role`, `split`, or `direction` when the curated vocabulary needs
+clarification (for example a custom `val`-split loss key). `.npz`, `.skops`,
+`.joblib`, `.pkl`, `.pickle` and `.onnx` files infer the `checkpoint` kind when
+`--file` is not given.
+
+### Flower and NVIDIA FLARE
+
+Both federated runtimes use the same `ds_hub checkpoint push` interface and the
+same `CheckpointReporter` / `push_checkpoint` arguments (`round`,
+`primary_metric`, `metric_meta`); the hub renders every federated upload through
+one unified round interface. For NVIDIA FLARE remember the FLARE round is
+0-based while hub labels are 1-based, so record the hub round explicitly:
+
+```bash
+# Flower participant
+ds_hub checkpoint push ./round-1 --run <run-id> --repo alice/flower-site1 \
+  --label round-0001 --round 1 --metrics ./metrics.json --primary-metric val_accuracy
+
+# NVIDIA FLARE site: FLARE round 0 mapped to hub label/round 1
+ds_hub checkpoint push ./flare-round-0 --run <run-id> --repo alice/flare-site1 \
+  --label site1-round-0001 --round 1 --metrics ./metrics.json \
+  --primary-metric val_accuracy
+
+# Hub viewer native fallback (no history.csv/summary.json): list the FLARE
+# metric files in the upload, for example round_metrics.jsonl and
+# metrics_summary.json, and the viewer parses them automatically.
+```
 
 ### scikit-learn
 
@@ -411,10 +453,11 @@ ds_hub checkpoint push ./round-1 --run <run-id> --repo alice/site1-flare \
   --file metric=history.csv --file metric=summary.json
 ```
 
-- The hub viewer reads `<label>/history.csv` and `summary.json`; FLARE's native
-  `metrics_summary.json` and `round_metrics.jsonl` are not parsed. Upload
-  hub-compatible files (the Python reporter writes them) or attach the FLARE files
-  as metric/log artifacts for archiving.
+- The hub viewer reads `<label>/history.csv` and `summary.json`; when both are
+  absent it also parses FLARE's native `metrics_summary.json` and
+  `round_metrics.jsonl` if those files are listed in the upload manifest or
+  repository tree. Upload hub-compatible files (the Python reporter writes them)
+  or list the FLARE files as metric artifacts when you also want them parsed.
 - Default FLARE recipes overwrite `FL_global_model.pt` every round and do not keep
   immutable per-round global checkpoints; start with client-local per-round uploads
   or downloaded final artifacts, and use a server-side persistor/event listener to

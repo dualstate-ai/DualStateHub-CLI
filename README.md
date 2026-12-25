@@ -265,13 +265,14 @@ directory is a catalogue of reproducible, entry-level trainers with pinned
 dependencies and reference outputs:
 
 - [PyTorch MNIST MLP](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/pytorch-mnist):
-  a two-layer MLP on a small MNIST subset with one reporter upload per epoch
-  (`framework="pytorch"`).
-- [scikit-learn Iris logistic regression](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/sklearn-iris):
-  a scaled logistic regression with a portable `skops` model and JSON config
-  (`framework="sklearn"`).
-- [Custom linear regression](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/custom-linear-regression):
-  a dependency-free pure Python gradient descent trainer (`framework="custom"`).
+  a 512-unit MLP on the official 60,000/10,000 MNIST split with uploads at
+  epochs 2, 5, and 10 (`framework="pytorch"`).
+- [scikit-learn digits](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/sklearn-digits):
+  a StandardScaler + SGDClassifier log-loss pipeline on a frozen stratified
+  split with portable `skops` snapshots (`framework="sklearn"`).
+- [Custom NumPy MNIST MLP](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/custom-mnist-mlp):
+  a two-layer NumPy MLP trained with Adam and saved as `.npz` snapshots
+  (`framework="custom"`).
 
 Each example supports `--dry-run` for a token-free local check. See the
 [examples catalogue](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/examples/README.md)

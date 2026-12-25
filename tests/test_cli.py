@@ -540,6 +540,71 @@ def test_cli_run_and_checkpoint_commands(monkeypatch, tmp_path: Path) -> None:
     push_help = _plain(runner.invoke(app, ["checkpoint", "push", "--help"]).stdout)
     assert "--round" in push_help
     assert "--step" in push_help
+    assert "--primary-metric" in push_help
+    assert "--metric-meta" in push_help
+
+    meta_path = tmp_path / "metric_meta.json"
+    meta_path.write_text(
+        json.dumps(
+            {
+                "mean_token_accuracy": {
+                    "label": "Token accuracy",
+                    "role": "accuracy",
+                    "split": "train",
+                    "direction": "higher",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_push_metric_meta = runner.invoke(
+        app,
+        [
+            "checkpoint",
+            "push",
+            str(round_dir),
+            "--run",
+            "run_x",
+            "--repo",
+            "alice/ckpt",
+            "--label",
+            "site1-round-0005",
+            "--file",
+            "checkpoint=adapter.safetensors",
+            "--primary-metric",
+            "val_accuracy",
+            "--metric-meta",
+            str(meta_path),
+            "--json",
+        ],
+    )
+    assert res_push_metric_meta.exit_code == 0
+    metric_meta_call = stub.calls[-1][2]
+    assert metric_meta_call["primary_metric"] == "val_accuracy"
+    assert metric_meta_call["metric_meta"] == {
+        "mean_token_accuracy": {
+            "label": "Token accuracy",
+            "role": "accuracy",
+            "split": "train",
+            "direction": "higher",
+        }
+    }
+
+    both_stdin = runner.invoke(
+        app,
+        [
+            "checkpoint",
+            "push",
+            str(round_dir),
+            "--run",
+            "run_x",
+            "--metrics",
+            "-",
+            "--metric-meta",
+            "-",
+        ],
+    )
+    assert both_stdin.exit_code != 0
 
     res_pull = runner.invoke(app, ["checkpoint", "pull", "alice/ckpt", "--revision", "round-0001"])
     assert res_pull.exit_code == 0

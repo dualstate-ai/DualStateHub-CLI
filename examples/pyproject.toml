@@ -19,6 +19,9 @@ sklearn = [
     "scikit-learn==1.10.0",
     "skops==0.16.0",
 ]
+custom = [
+    "numpy==2.5.5",
+]
 
 [tool.uv]
 prerelease = "disallow"

@@ -931,8 +931,8 @@ def _parse_file_kinds(items: list[str] | None) -> dict[str, str] | None:
     return artifacts
 
 
-def _read_metrics_option(value: str | None) -> dict[str, Any]:
-    """Read manifest metrics from a JSON file or ``-`` (stdin)."""
+def _read_json_object_option(value: str | None, flag: str) -> dict[str, Any]:
+    """Read a JSON object from a file or ``-`` (stdin) for one CLI option."""
     if value is None:
         return {}
     if value == "-":
@@ -941,14 +941,19 @@ def _read_metrics_option(value: str | None) -> dict[str, Any]:
         try:
             raw = Path(value).read_text(encoding="utf-8")
         except OSError as exc:
-            raise typer.BadParameter(f"could not read --metrics {value}: {exc}") from exc
+            raise typer.BadParameter(f"could not read {flag} {value}: {exc}") from exc
     try:
         parsed = json.loads(raw)
     except ValueError as exc:
-        raise typer.BadParameter(f"--metrics must contain a JSON object: {exc}") from exc
+        raise typer.BadParameter(f"{flag} must contain a JSON object: {exc}") from exc
     if not isinstance(parsed, dict):
-        raise typer.BadParameter("--metrics must contain a JSON object")
+        raise typer.BadParameter(f"{flag} must contain a JSON object")
     return cast(dict[str, Any], parsed)
+
+
+def _read_metrics_option(value: str | None) -> dict[str, Any]:
+    """Read manifest metrics from a JSON file or ``-`` (stdin)."""
+    return _read_json_object_option(value, "--metrics")
 
 
 def _print_run(run: Any, *, verbose: bool = False) -> None:
@@ -1228,6 +1233,19 @@ def checkpoint_push(
     metrics_file: str | None = typer.Option(
         None, "--metrics", help="JSON object file (or - for stdin) for manifest metrics."
     ),
+    primary_metric: str | None = typer.Option(
+        None,
+        "--primary-metric",
+        help="Metric key the trainer declares as primary (recorded as manifest primary_metric).",
+    ),
+    metric_meta_file: str | None = typer.Option(
+        None,
+        "--metric-meta",
+        help=(
+            "JSON object file (or - for stdin when --metrics is not -) mapping metric keys "
+            "to label, role, split and direction."
+        ),
+    ),
     round_number: int | None = typer.Option(
         None,
         "--round",
@@ -1241,7 +1259,14 @@ def checkpoint_push(
     try:
         validate_kind(kind)
         artifacts = _parse_file_kinds(file_kinds)
+        if metrics_file == "-" and metric_meta_file == "-":
+            raise typer.BadParameter("--metrics and --metric-meta cannot both read stdin")
         metrics = _read_metrics_option(metrics_file)
+        metric_meta = (
+            _read_json_object_option(metric_meta_file, "--metric-meta")
+            if metric_meta_file is not None
+            else None
+        )
         with _api() as api:
             upload = api.push_checkpoint(
                 run_id,
@@ -1250,6 +1275,8 @@ def checkpoint_push(
                 label=label,
                 kind=kind,
                 metrics=metrics,
+                primary_metric=primary_metric,
+                metric_meta=metric_meta,
                 artifacts=artifacts,
                 round=round_number,
                 step=step,

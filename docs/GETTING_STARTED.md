@@ -136,8 +136,7 @@ guide).
 
 Complete, reproducible trainers with pinned dependencies and reference outputs are
 in the [examples catalogue](../examples/README.md): PyTorch MNIST, scikit-learn
-Iris, and a dependency-free custom linear regression. Each supports `--dry-run` to
-try it without a token.
+digits, and a NumPy MNIST MLP. Each supports `--dry-run` to try it without a token.
 
 ## 7. Check supply chain evidence
 

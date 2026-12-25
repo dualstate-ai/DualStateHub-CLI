@@ -1,64 +1,57 @@
-# PyTorch MNIST MLP
+# pytorch-mnist
 
-Framework id: `pytorch` · Mode: `local` · Entry script: [`train.py`](train.py)
+A canonical local training run in plain PyTorch: a two-layer MLP trained on the
+full official MNIST dataset, with deterministic data order and three uploaded
+checkpoint snapshots.
 
-A classic entry-level PyTorch example: train a two-layer MLP on a small MNIST
-subset and upload one checkpoint snapshot per epoch through `CheckpointReporter`.
+## Dataset and split
 
-## What it demonstrates
+- **Dataset:** MNIST, downloaded through torchvision from the pinned mirror
+  (`https://ossci-datasets.s3.amazonaws.com/mnist/`) into the shared cache
+  `~/.cache/dualstate-hub-examples/mnist` or `DSHUB_EXAMPLES_DATA`.
+- **Split:** the official MNIST training split (60,000 images) for training and
+  the official test split (10,000 images) as held-out validation. Nothing is
+  carved out of training.
 
-- A plain PyTorch training loop with no `transformers` or `trl` dependency.
-- `CheckpointReporter.log(...)` for `train_loss`, `val_loss`, and
-  `val_accuracy` at each epoch.
-- `CheckpointReporter.save(files=..., step=...)` at save boundaries, producing
-  `upload-000001` and `upload-000002` on a local run.
-- Reproducible training: fixed seed, one CPU thread, deterministic algorithms,
-  fixed subset, and no shuffling.
+## Training
 
-## Dataset and model
+- Model: `Flatten -> Linear(784, 512) -> ReLU -> Linear(512, 10)` (state_dict
+  snapshots are portable `.pt` files).
+- Optimizer: Adam, learning rate `1e-3`, batch size 128, 10 epochs.
+- Determinism: seed 42, one CPU thread, `torch.use_deterministic_algorithms`,
+  no data shuffling, fixed torchvision CPU pins.
+- Metrics logged every epoch: `train_loss`, `val_loss`, `train_accuracy`,
+  `val_accuracy`. `primary_metric` is declared as `val_accuracy`.
+- Snapshots saved and uploaded at epochs 2, 5 and 10.
 
-- Dataset: first 6000 MNIST training images and first 1000 test images, loaded
-  with `torchvision.datasets.MNIST` using the standard `(0.1307, 0.3081)`
-  normalization. The first run downloads about 12 MB into
-  `~/.cache/dualstate-hub-examples/mnist` (override with `DSHUB_EXAMPLES_DATA`).
-- Model: `Flatten -> Linear(784, 128) -> ReLU -> Linear(128, 10)`.
-- Training: 2 epochs, batch size 64, Adam with learning rate `1e-3`,
-  cross-entropy loss, seed 42.
+Reference final epoch (10/10) on CPU:
 
-## Run
+| Metric | Value |
+| :-- | :-- |
+| `train_loss` | 0.0165 |
+| `val_loss` | 0.0933 |
+| `train_accuracy` | 0.9944 |
+| `val_accuracy` | 0.9783 |
+
+CPU runtime is about 40 seconds for the canonical run.
+
+## Commands
+
+From the repository root:
 
 ```bash
-# from the DualStateHub-CLI repository root
+# canonical dry run (downloads MNIST once, no hub upload)
 uv run --project examples --group pytorch python examples/pytorch-mnist/train.py --dry-run
+
+# offline quick smoke run with a tiny local IDX fixture
+DSHUB_EXAMPLES_DATA=/path/to/fixture \
+  uv run --project examples --group pytorch python examples/pytorch-mnist/train.py --quick --dry-run
+
+# live run (requires DS_HUB_TOKEN)
 uv run --project examples --group pytorch python examples/pytorch-mnist/train.py \
   --organization dualstate-ai
 ```
 
-Expected output on CPU Linux with the locked versions:
-
-```text
-epoch 1/2 | train_loss=0.6129 val_loss=0.4116 val_accuracy=0.8650
-epoch 2/2 | train_loss=0.2839 val_loss=0.3588 val_accuracy=0.8880
-uploaded upload-000001 (step 94)
-uploaded upload-000002 (step 188)
-run: run_...
-repo: dualstate-ai/example-pytorch-mnist
-```
-
-## Uploaded artifacts
-
-| Upload | Step | Files |
-| :-- | :-- | :-- |
-| `upload-000001` | 94 | `saved/epoch-001.pt`, `history.csv`, `summary.json`, `config.json` |
-| `upload-000002` | 188 | `saved/epoch-002.pt`, `history.csv`, `summary.json`, `config.json` |
-
-Both snapshots are PyTorch `state_dict` files with kind `checkpoint`. The
-second upload's `history.csv` and `summary.json` contain both epochs; the first
-contains only epoch 1. Labels come from the mode-aware default for local runs.
-
-## Reproducibility
-
-Two dry runs produce identical metrics and identical `epoch-001.pt` and
-`epoch-002.pt` SHA-256 digests. The uploaded `config.json` records the epoch,
-batch, optimizer, and seed settings plus the installed `torch` and
-`torchvision` versions.
+The default checkpoint repository is `<run namespace>/example-pytorch-mnist`.
+Use `--output-dir` to keep the `.pt` snapshots; see the catalogue
+[`../README.md`](../README.md) for all common options.
