@@ -134,6 +134,11 @@ is still accepted. In Python, `dualstate_hub.training` provides
 and `DualStateCheckpointCallback` for transformers/TRL trainers (see the SDK
 guide).
 
+Complete, reproducible trainers with pinned dependencies and reference outputs are
+in the [examples catalogue](../examples/README.md): PyTorch MNIST, scikit-learn
+Iris, and a dependency-free custom linear regression. Each supports `--dry-run` to
+try it without a token.
+
 ## 7. Check supply chain evidence
 
 ```bash
@@ -162,5 +167,6 @@ payload, including digests and the signed envelope.
 - [CONCEPTS.md](CONCEPTS.md): how the hosts, cache, and attestations fit together.
 - [CLI_REFERENCE.md](CLI_REFERENCE.md): every command and flag.
 - [PYTHON_SDK_GUIDE.md](PYTHON_SDK_GUIDE.md): task-oriented Python cookbook.
+- [examples/README.md](../examples/README.md): reproducible training examples catalogue.
 - [MIGRATING_FROM_HUGGINGFACE_HUB.md](MIGRATING_FROM_HUGGINGFACE_HUB.md): for users
   coming from `huggingface_hub` or the `hf` CLI.

@@ -384,12 +384,13 @@ with DualStateApi() as api:
 ```
 
 `.joblib`, `.pkl`, `.pickle`, `.skops`, and `.onnx` default to the `checkpoint`
-kind. Scanner behaviour is unchanged: uncompressed `.joblib` and pickle files are
-walked by the pickle scanner and clear or flag normally, while compressed joblib
-files may settle as `safe` with detail `not a pickle` (zlib, lzma) or `unscanned`
-(bz2), depending on the compressor. Prefer skops or ONNX for public-safe artifacts
-and treat compressed pickle/joblib uploads as `unscanned` until you verify the
-repository security state.
+kind. `.skops` and `.onnx` are not content-scan targets; plain pickle streams and
+PyTorch `.pt` state dictionaries are walked by the pickle scanner and settle
+`safe` or `unsafe`. A real `joblib.dump` of a fitted scikit-learn pipeline embeds
+raw NumPy array buffers between pickle chunks, so the walker stops early as a
+partial read and the repository settles `unscanned`; compressed joblib is not a
+safe substitute. Prefer skops, ONNX, or JSON for repositories that should reach
+`safe`, and check the repository security state after any pickle-based upload.
 
 ### Custom trainers
 
@@ -415,6 +416,23 @@ with DualStateApi() as api:
 ```bash
 ds_hub checkpoint push ./out --run RUN_ID --repo alice/custom-run --step 1000
 ```
+
+### Runnable examples
+
+The [`examples/`](../examples/README.md) directory holds a reproducible catalogue
+of complete trainers with pinned dependencies, exact commands, and measured
+reference outputs:
+
+| Example | Framework id | What it demonstrates |
+| :-- | :-- | :-- |
+| [`pytorch-mnist`](../examples/pytorch-mnist/README.md) | `pytorch` | Two-layer MLP on a small MNIST subset, one reporter upload per epoch |
+| [`sklearn-iris`](../examples/sklearn-iris/README.md) | `sklearn` | Scaled logistic regression with `skops`, JSON config, and text report |
+| [`custom-linear-regression`](../examples/custom-linear-regression/README.md) | `custom` | Dependency-free pure Python gradient descent with trainer metadata |
+
+Each script supports `--dry-run` to train and print metrics without a token, and
+`--organization`, `--repo`, and `--run-id` to target a specific run or namespace.
+The catalogue covers the full checkpoint layout, mode-aware local labels, and
+scanner notes for scikit-learn artifacts.
 
 ### Federated recipes
 
