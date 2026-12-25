@@ -2,6 +2,22 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.4.3
+
+### Examples
+
+- Added `quickstart-ds-hub` and `flowertune-llm-ds-hub`, Flower Message API apps
+  that load model, tokenizer, and dataset snapshots through the DualState Hub
+  SDK. Both support `push-to-hub` reporting through `CheckpointReporter` for a
+  federated simulation run with per-round metrics and immutable `round-NNNN`
+  checkpoints; Flowertune also publishes the final LoRA adapter.
+- Added frozen-split client-partitioned evaluation, CPU/CUDA/ROCm dependency
+  extras, and CPU/server loading safeguards for pre-Ampere GPUs.
+
+### License
+
+- Returned the project to the Apache License, Version 2.0.
+
 ## 0.4.2
 
 ### Training SDK
