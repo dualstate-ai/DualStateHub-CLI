@@ -296,12 +296,16 @@ class CheckpointReporter:
             repo_id = api._resolve_checkpoint_repo(  # noqa: SLF001
                 self.repo, namespace=self.namespace, run_id=self.run_id
             )
-            summary = api._checkpoint_summary(repo_id) or {}  # noqa: SLF001
-            labels = [
-                str(entry.get("label"))
-                for entry in summary.get("uploads") or []
-                if isinstance(entry, dict) and entry.get("label")
-            ]
+            existing = getattr(api, "_existing_checkpoint_labels", None)
+            if callable(existing):
+                labels = sorted(str(label) for label in existing(repo_id))
+            else:
+                summary = api._checkpoint_summary(repo_id) or {}  # noqa: SLF001
+                labels = [
+                    str(entry.get("label"))
+                    for entry in summary.get("uploads") or []
+                    if isinstance(entry, dict) and entry.get("label")
+                ]
             return next_label_with_prefix(labels, self.label_prefix)
         except Exception:
             return format_label(self.label_prefix, self._saves)

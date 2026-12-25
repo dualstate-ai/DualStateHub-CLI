@@ -32,6 +32,7 @@ from dualstate_hub.cache import (
 from dualstate_hub.checkpoint import (
     collect_checkpoint_files,
     default_label_prefix,
+    format_label,
     next_label_with_prefix,
     stage_checkpoint_upload,
     validate_kind,
@@ -1515,7 +1516,11 @@ class DualStateApi:
     def list_training_frameworks(self) -> list[dict[str, Any]]:
         """Return the server's static training framework catalogue."""
         resp = self._training_run_call("GET", "/api/training-runs/frameworks")
-        return cast(list[dict[str, Any]], resp.json())
+        payload = resp.json()
+        entries = payload.get("frameworks") if isinstance(payload, dict) else payload
+        if not isinstance(entries, list):
+            raise ValidationError("training framework catalogue response must be a list")
+        return cast(list[dict[str, Any]], entries)
 
     def create_training_run(
         self,
@@ -1706,6 +1711,37 @@ class DualStateApi:
             return None
         return info.checkpoint
 
+    def _existing_checkpoint_labels(self, repo_id: str) -> set[str]:
+        """Return checkpoint labels from the summary and the live repository tree.
+
+        The checkpoint summary is built by the asynchronous indexer, so a push
+        immediately followed by another push can see a stale summary. The live
+        tree names every materialized label directory, so merging it prevents
+        reusing an existing immutable label.
+        """
+        labels: set[str] = set()
+        summary = self._checkpoint_summary(repo_id)
+        if summary:
+            for entry in summary.get("uploads") or []:
+                if isinstance(entry, dict) and isinstance(entry.get("label"), str):
+                    labels.add(entry["label"])
+            seq = summary.get("next_upload_seq")
+            if isinstance(seq, int) and seq > 1:
+                labels.update(format_label("upload", n) for n in range(1, seq))
+        try:
+            tree = self.list_repo_tree(repo_id, repo_type="checkpoint")
+        except RepositoryNotFoundError:
+            return labels
+        for entry in tree:
+            path = entry.path.strip("/")
+            if not path:
+                continue
+            if entry.type == "directory":
+                labels.add(path)
+            elif "/" in path:
+                labels.add(path.split("/", 1)[0])
+        return labels
+
     def list_checkpoint_uploads(
         self,
         repo_id: str,
@@ -1820,12 +1856,7 @@ class DualStateApi:
         validate_kind(kind)
         run = self.get_training_run(run_id)
         repo_id = self._resolve_checkpoint_repo(repo, namespace=namespace, run_id=run_id)
-        summary = self._checkpoint_summary(repo_id)
-        existing_labels: set[str] = set()
-        if summary:
-            for entry in summary.get("uploads") or []:
-                if isinstance(entry, dict) and isinstance(entry.get("label"), str):
-                    existing_labels.add(entry["label"])
+        existing_labels = self._existing_checkpoint_labels(repo_id)
         if label is None:
             chosen_label = next_label_with_prefix(existing_labels, default_label_prefix(run.mode))
         else:
