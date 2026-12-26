@@ -189,6 +189,46 @@ parses NVIDIA FLARE's native `round_metrics.jsonl` (or
 `metrics/metrics_summary.json`) if those files are listed in the upload manifest
 or repository tree; it never guesses unlisted paths.
 
+### Per-node history (federated)
+
+Every federated upload may additionally carry one history per participant
+inside the same `<label>/` directory:
+
+```text
+<label>/
+  history.csv                      # aggregate/global curve (unchanged)
+  summary.json                     # aggregate/global summary (unchanged)
+  config.json
+  nodes/<node-id>/history.csv      # one row per local step for that node
+  nodes/<node-id>/summary.json     # optional per-node summary
+```
+
+- `<node-id>` matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` and must not contain
+  `..`; slashes and path traversal are rejected, and case-insensitive duplicate
+  node ids within one upload are refused (for example `Client-0` and
+  `client-0`). Prefer lowercase ids such as `client-0`, `client-1`.
+- `nodes/<node-id>/history.csv` uses the same schema as the root `history.csv`
+  (`step,epoch,<numeric scalars>`). Steps restart at 1 in each round, matching
+  the per-round archive model.
+- Node files are listed in `<label>/manifest.json` `files[]` with kind `metric`;
+  no framework-specific manifest field is introduced. Because `.json` defaults
+  to kind `config` under suffix inference, callers using raw `push_checkpoint`
+  must declare `nodes/<node-id>/summary.json` as `metric` through `artifacts=`.
+- Root `history.csv` stays the aggregate curve (for Flower, the mean across
+  clients) and `manifest.metrics` stays aggregate-only — never per-node keys,
+  remaining within the 32 KiB limit. `system.jsonl` is root-only.
+- This layout is provider-neutral: Flower, NVIDIA FLARE, and custom federated
+  loops can write it with no Hub branching. FLARE's one-checkpoint-repository-
+  per-site layout remains valid; when no node files are present the Hub treats
+  repository identity as the participant.
+
+`CheckpointReporter.log_node(node_id, scalars, step=None, epoch=None)` records a
+participant curve. Node buffers and step counters are independent of the root
+`log(...)` buffer; when `step` is omitted, node steps auto-increment from 1 and
+restart at 1 after `begin()`. The reporter does not auto-aggregate node rows
+into the root curve (weighting belongs to the caller/strategy), and `begin()`
+resets both root and node buffers/counters for the next round.
+
 ```python
 # Flower participant — same reporter interface as every other example
 with CheckpointReporter(
@@ -247,6 +287,11 @@ The package imports no training library at module load; importing
     existing uploads.
   - `log(scalars, step=None, epoch=None)` buffers finite numeric scalars keyed by
     step (auto-incrementing when omitted).
+  - `log_node(node_id, scalars, step=None, epoch=None)` buffers one participant's
+    curve independently (validated node id with no `..`, independent step counter
+    starting at 1, shared-step rows merged). `save()` writes `nodes/<node-id>/history.csv` and
+    `nodes/<node-id>/summary.json` as kind `metric` alongside the unchanged root
+    files; use `artifacts=` to declare them when calling raw `push_checkpoint`.
   - `save(files=None, *, label=None, round=None, step=None, metrics=None,
     config=None, log_text=None, primary_metric=None, metric_meta=None)` stages
     `history.csv`, `summary.json`, redacted `config.json`, optional
@@ -278,7 +323,9 @@ The package imports no training library at module load; importing
   `trainer.args.report_to` plus `sys.modules` only.
 - End-of-run metrics archive uploaded with each round: `history.csv` (metric),
   `summary.json` (metric), `config.json` (config), optional `system.jsonl` (log)
-  and `train.log` (log). Credential-like keys (including camelCase and plural
+  and `train.log` (log), plus optional per-participant
+  `nodes/<node-id>/history.csv` and `nodes/<node-id>/summary.json` (both metric)
+  when `log_node()` is used. Credential-like keys (including camelCase and plural
   forms such as `hub_token`, `access_tokens`, `wandb_api_key`) and
   credential-shaped values (provider token prefixes, private keys, JWTs, bearer or
   URL query credentials, and high-entropy secret strings) are replaced with

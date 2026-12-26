@@ -121,8 +121,10 @@ def main(grid: Grid, context: Context) -> None:
             def on_round(
                 server_round: int,
                 round_arrays: Any,
+                step_metrics: Any,
                 train_metrics: Any,
                 eval_metrics: Any,
+                node_metrics: Any,
             ) -> None:
                 assert reporter is not None
                 report_round(
@@ -132,6 +134,8 @@ def main(grid: Grid, context: Context) -> None:
                     train_metrics,
                     eval_metrics,
                     write_checkpoint=write_checkpoint,
+                    step_metrics=step_metrics,
+                    node_metrics=node_metrics,
                 )
 
         strategy = (

@@ -134,6 +134,13 @@ canonical per-round metrics, and upload immutable `round-NNNN` checkpoints
 through `CheckpointReporter`. Flowertune also publishes the final adapter to
 `output-repo`. Omit `push-to-hub` to run without creating a Hub run.
 
+Each pushed round keeps the client-averaged aggregate in root `history.csv` and
+`summary.json` and adds per-client histories at
+`nodes/<node-id>/history.csv` and `nodes/<node-id>/summary.json` (for example
+`client-0`, `client-1`), all declared as kind `metric` in the upload manifest.
+The node files use the same `step,epoch,<scalars>` schema with steps restarting
+at 1 each round; each client's eval metrics land on its own final step row.
+
 ```bash
 # Quickstart (CPU), with optional Hub metrics and checkpoint push
 cd examples/quickstart-ds-hub

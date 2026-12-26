@@ -185,6 +185,20 @@ If `checkpoint-repo` is omitted, the checkpoint repository defaults to
 and a checkpoint repository is attached to one training run, use a fresh
 `checkpoint-repo` when re-running.
 
+Each round upload keeps the client-averaged aggregate curve in the root
+`history.csv` and `summary.json` and adds one history per simulated client at
+`nodes/<node-id>/history.csv` (with a matching `nodes/<node-id>/summary.json`),
+using `client-<partition-id>` ids such as `client-0` and `client-1`. Node rows
+record each local training step (`train_loss`, and `learning_rate`/`grad_norm`
+when logged), steps restart at 1 each round, and that client's validation loss
+is attached to its final step row; clients may have different step counts.
+Manifest `files[]` entries for both node files carry kind `metric`; root
+`manifest.metrics` and `system.jsonl` stay aggregate/root-only. Read per-client
+curves by pulling the round archive and opening
+`round-NNNN/nodes/client-0/history.csv` and
+`round-NNNN/nodes/client-1/history.csv` alongside the root
+`round-NNNN/history.csv`.
+
 When `push-to-hub` is false, the adapter is still saved under
 `results/<timestamp>/final-adapter/` locally.
 

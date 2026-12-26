@@ -4,10 +4,11 @@ Adapted from Flower's quickstart-huggingface example:
 https://github.com/adap/flower/tree/main/examples/quickstart-huggingface
 """
 
+import json
 import warnings
 
 import torch
-from flwr.app import ArrayRecord, Context, Message, MetricRecord, RecordDict
+from flwr.app import ArrayRecord, ConfigRecord, Context, Message, MetricRecord, RecordDict
 from flwr.clientapp import ClientApp
 from transformers import logging
 
@@ -59,7 +60,9 @@ def train(msg: Message, context: Context) -> Message:
     model.to(device)
 
     # Train the model on local data
-    train_loss, train_accuracy = train_fn(model, trainloader, epochs=epochs, device=device)
+    train_loss, train_accuracy, step_history = train_fn(
+        model, trainloader, epochs=epochs, device=device
+    )
 
     # Construct and return reply Message
     model_record = ArrayRecord(model.state_dict())
@@ -70,7 +73,18 @@ def train(msg: Message, context: Context) -> Message:
             "train_accuracy": float(train_accuracy),
         }
     )
-    content = RecordDict({"arrays": model_record, "metrics": metrics})
+    content = RecordDict(
+        {
+            "arrays": model_record,
+            "metrics": metrics,
+            "config": ConfigRecord(
+                {
+                    "client-id": f"client-{partition_id}",
+                    "step-metrics": json.dumps(step_history),
+                }
+            ),
+        }
+    )
     return Message(content=content, reply_to=msg)
 
 
@@ -122,5 +136,10 @@ def evaluate(msg: Message, context: Context) -> Message:
             "accuracy": float(accuracy),
         }
     )
-    content = RecordDict({"metrics": metrics})
+    content = RecordDict(
+        {
+            "metrics": metrics,
+            "config": ConfigRecord({"client-id": f"client-{partition_id}"}),
+        }
+    )
     return Message(content=content, reply_to=msg)

@@ -12,7 +12,7 @@ authors = [
 ]
 dependencies = [
     "flwr[simulation]>=1.47.0",
-    "dualstate-hub>=0.4.2",
+    "dualstate-hub>=0.4.4",
     "torch>=2.4.0",
     "transformers>=5.27.1",
     "datasets>=5.2.0",

@@ -15,7 +15,9 @@ from typing import Any
 
 import pytest
 
+from dualstate_hub import CheckpointManifestError
 from dualstate_hub.training import CheckpointReporter
+from dualstate_hub.training._archive import build_node_metrics_files
 
 
 class _FakeApi:
@@ -65,7 +67,7 @@ class _FakeApi:
             "contents": {
                 p.relative_to(local_dir).as_posix(): p.read_text(encoding="utf-8", errors="replace")
                 for p in local_dir.rglob("*")
-                if p.is_file() and p.suffix in {".json", ".csv", ".log"}
+                if p.is_file() and p.suffix in {".json", ".jsonl", ".csv", ".log"}
             },
         }
         self.pushes.append((run_id, snapshot))
@@ -356,3 +358,162 @@ def test_reporter_scrubs_log_artifact_with_invalid_utf8_bytes(tmp_path: Path) ->
     assert "0123456789abcdef0123456789abcdef01234567" not in logged
     assert "WANDB_API_KEY=<REDACTED>" in logged
     assert "\ufffd" in logged
+
+
+def test_reporter_log_node_writes_node_files_and_keeps_root_aggregate() -> None:
+    api = _FakeApi()
+    reporter = CheckpointReporter(api, run_id="run_x", repo="alice/ckpt", mode="simulation")
+    reporter.begin()
+    reporter.log({"train_loss": 1.0, "cuda_memory": 100}, step=1, epoch=1)
+    reporter.log({"train_loss": 0.5}, step=2, epoch=1)
+    reporter.log_node("client-0", {"train_loss": 0.9, "cuda_memory": 500}, step=1, epoch=1)
+    reporter.log_node("client-0", {"train_loss": 0.4}, step=2, epoch=1)
+    reporter.log_node("client-1", {"train_loss": 1.4}, step=1, epoch=1)
+    reporter.log_node("client-1", {"train_loss": 0.6}, step=2, epoch=1)
+    reporter.save()
+
+    snapshot = api.pushes[0][1]
+    assert "nodes/client-0/history.csv" in snapshot["files"]
+    assert "nodes/client-0/summary.json" in snapshot["files"]
+    assert "nodes/client-1/history.csv" in snapshot["files"]
+    assert "nodes/client-1/summary.json" in snapshot["files"]
+    for rel in (
+        "nodes/client-0/history.csv",
+        "nodes/client-0/summary.json",
+        "nodes/client-1/history.csv",
+        "nodes/client-1/summary.json",
+    ):
+        assert snapshot["artifacts"][rel] == "metric"
+
+    root_rows = list(csv.DictReader(io.StringIO(snapshot["contents"]["history.csv"])))
+    assert [row["step"] for row in root_rows] == ["1", "2"]
+    assert float(root_rows[0]["train_loss"]) == 1.0
+    assert float(root_rows[1]["train_loss"]) == 0.5
+    node0 = list(csv.DictReader(io.StringIO(snapshot["contents"]["nodes/client-0/history.csv"])))
+    assert [row["step"] for row in node0] == ["1", "2"]
+    assert float(node0[0]["train_loss"]) == 0.9
+    assert float(node0[0]["cuda_memory"]) == 500.0
+    assert float(node0[1]["train_loss"]) == 0.4
+    node1 = list(csv.DictReader(io.StringIO(snapshot["contents"]["nodes/client-1/history.csv"])))
+    assert [row["step"] for row in node1] == ["1", "2"]
+    assert float(node1[0]["train_loss"]) == 1.4
+
+    summary = json.loads(snapshot["contents"]["nodes/client-0/summary.json"])
+    assert summary["total_steps"] == 2
+    assert summary["last"]["train_loss"] == 0.4
+    assert snapshot["metrics"]["train_loss"] == 0.5
+    assert "client-0" not in json.dumps(snapshot["metrics"])
+
+    system_rows = [json.loads(line) for line in snapshot["contents"]["system.jsonl"].splitlines()]
+    assert len(system_rows) == 1
+    assert system_rows[0]["step"] == 1
+    assert system_rows[0]["cuda_memory"] == 100
+
+
+def test_reporter_log_node_validates_ids_and_rejects_case_collisions() -> None:
+    api = _FakeApi()
+    reporter = CheckpointReporter(api, run_id="run_x", repo="alice/ckpt")
+    for bad in (
+        "",
+        "..",
+        "../x",
+        "client/0",
+        "client 0",
+        "-client",
+        ".client",
+        "a..b",
+        "a...b",
+        "a" * 65,
+    ):
+        with pytest.raises(CheckpointManifestError):
+            reporter.log_node(bad, {"loss": 1.0}, step=1)
+    with pytest.raises(CheckpointManifestError):
+        reporter.log_node(123, {"loss": 1.0}, step=1)  # type: ignore[arg-type]
+    reporter.log_node("client-0", {"loss": 1.0}, step=1)
+    with pytest.raises(CheckpointManifestError):
+        reporter.log_node("Client-0", {"loss": 2.0}, step=1)
+    with pytest.raises(CheckpointManifestError):
+        reporter.log_node("CLIENT-0", {"loss": 2.0}, step=2)
+    reporter.begin()
+    reporter.log_node("Client-0", {"loss": 2.0}, step=1)
+    reporter.save()
+    assert "nodes/Client-0/history.csv" in api.pushes[0][1]["files"]
+
+
+def test_reporter_node_step_counters_are_independent_and_begin_resets() -> None:
+    api = _FakeApi()
+    reporter = CheckpointReporter(api, run_id="run_x", repo="alice/ckpt", mode="simulation")
+    reporter.begin()
+    reporter.log({"root_loss": 1.0})
+    reporter.log_node("client-0", {"train_loss": 1.0})
+    reporter.log_node("client-0", {"train_loss": 0.5})
+    reporter.log_node("client-1", {"train_loss": 2.0})
+    reporter.log({"root_loss": 0.5})
+    reporter.save()
+
+    snapshot = api.pushes[0][1]
+    root_rows = list(csv.DictReader(io.StringIO(snapshot["contents"]["history.csv"])))
+    assert [row["step"] for row in root_rows] == ["0", "1"]
+    node0 = list(csv.DictReader(io.StringIO(snapshot["contents"]["nodes/client-0/history.csv"])))
+    assert [row["step"] for row in node0] == ["1", "2"]
+    node1 = list(csv.DictReader(io.StringIO(snapshot["contents"]["nodes/client-1/history.csv"])))
+    assert [row["step"] for row in node1] == ["1"]
+
+    reporter.begin()
+    reporter.log({"root_loss": 3.0}, step=1)
+    reporter.log_node("client-0", {"train_loss": 3.0})
+    reporter.save()
+    snapshot = api.pushes[1][1]
+    assert "nodes/client-1/history.csv" not in snapshot["files"]
+    node0 = list(csv.DictReader(io.StringIO(snapshot["contents"]["nodes/client-0/history.csv"])))
+    assert [row["step"] for row in node0] == ["1"]
+    assert float(node0[0]["train_loss"]) == 3.0
+
+
+def test_reporter_log_node_normalises_out_of_order_steps() -> None:
+    api = _FakeApi()
+    reporter = CheckpointReporter(api, run_id="run_x", repo="alice/ckpt", mode="simulation")
+    reporter.begin()
+    reporter.log_node("client-0", {"train_loss": 0.4}, step=2, epoch=1)
+    reporter.log_node("client-0", {"train_loss": 0.9}, step=1, epoch=1)
+    reporter.save()
+
+    snapshot = api.pushes[0][1]
+    rows = list(csv.DictReader(io.StringIO(snapshot["contents"]["nodes/client-0/history.csv"])))
+    assert [row["step"] for row in rows] == ["1", "2"]
+    assert float(rows[0]["train_loss"]) == 0.9
+    assert float(rows[1]["train_loss"]) == 0.4
+    summary = json.loads(snapshot["contents"]["nodes/client-0/summary.json"])
+    assert summary["total_steps"] == 2
+    assert summary["last"]["train_loss"] == 0.4
+    assert summary["min"]["train_loss"] == 0.4
+    assert summary["max"]["train_loss"] == 0.9
+
+
+def test_archive_node_files_normalise_unsorted_duplicate_rows() -> None:
+    files = build_node_metrics_files(
+        {
+            "client-0": [
+                {"step": 2, "loss": 0.4},
+                {"step": 1, "loss": 0.9, "_internal": "x"},
+                {"step": 1, "loss": 0.8},
+            ]
+        }
+    )
+    rows = list(csv.DictReader(io.StringIO(files["nodes/client-0/history.csv"][1].decode())))
+    assert [row["step"] for row in rows] == ["1", "2"]
+    assert float(rows[0]["loss"]) == 0.8
+    assert "_internal" not in rows[0]
+    summary = json.loads(files["nodes/client-0/summary.json"][1])
+    assert summary["last"]["loss"] == 0.4
+
+
+def test_archive_node_files_validate_ids_and_reject_case_duplicates() -> None:
+    with pytest.raises(CheckpointManifestError):
+        build_node_metrics_files({"../bad": [{"step": 1, "loss": 1.0}]})
+    with pytest.raises(CheckpointManifestError):
+        build_node_metrics_files({"client-0": [], "Client-0": []})
+    files = build_node_metrics_files({"client-0": [{"step": 1, "loss": 1.0}]})
+    assert set(files) == {"nodes/client-0/history.csv", "nodes/client-0/summary.json"}
+    assert files["nodes/client-0/history.csv"][0] == "metric"
+    assert files["nodes/client-0/summary.json"][0] == "metric"

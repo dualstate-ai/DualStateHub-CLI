@@ -11,9 +11,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from dualstate_hub._redaction import redact_secrets, redact_text
+from dualstate_hub.checkpoint import validate_node_id
+from dualstate_hub.errors import CheckpointManifestError
 
 __all__ = [
     "build_metrics_files",
+    "build_node_metrics_files",
     "build_summary",
     "json_bytes",
     "is_scalar",
@@ -185,4 +188,35 @@ def build_metrics_files(
         files["system.jsonl"] = ("log", lines.encode("utf-8"))
     if log_text:
         files["train.log"] = ("log", redact_text(log_text).encode("utf-8"))
+    return files
+
+
+def build_node_metrics_files(
+    node_rows: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    runtime_seconds: float | None = None,
+) -> dict[str, tuple[str, bytes]]:
+    """Return ``nodes/<node-id>/history.csv`` and ``summary.json`` metric files."""
+    seen: dict[str, str] = {}
+    files: dict[str, tuple[str, bytes]] = {}
+    for raw_node_id, rows in node_rows.items():
+        node_id = validate_node_id(raw_node_id)
+        key = node_id.lower()
+        prior = seen.get(key)
+        if prior is not None:
+            raise CheckpointManifestError(f"duplicate node id '{node_id}' collides with '{prior}'")
+        seen[key] = node_id
+        normalized = merge_history(rows)
+        if not normalized:
+            continue
+        safe_rows = [cast(dict[str, Any], redact_secrets(dict(row))) for row in normalized]
+        prefix = f"nodes/{node_id}"
+        files[f"{prefix}/history.csv"] = (
+            "metric",
+            render_history_csv(safe_rows).encode("utf-8"),
+        )
+        files[f"{prefix}/summary.json"] = (
+            "metric",
+            json_bytes(build_summary(safe_rows, runtime_seconds=runtime_seconds)),
+        )
     return files
