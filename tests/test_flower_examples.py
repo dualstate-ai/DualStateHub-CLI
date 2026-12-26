@@ -684,6 +684,137 @@ def test_flowertune_reporting_preserves_per_client_curves() -> None:
     assert ("client-2", {"val_loss": 0.7}, {"step": 1, "epoch": 1}) in node_logged
 
 
+def test_flower_reporting_skips_zero_example_shards_and_normalises_steps() -> None:
+    pytest.importorskip("flwr")
+    quick = _import_app(QUICKSTART_DIR, "quickstart_ds_hub", "reporting")
+    llm = _import_app(LLM_DIR, "flowertune_llm_ds_hub", "reporting")
+
+    eval_replies = [
+        _flower_reply(
+            client_id="client-0",
+            metrics={"num-examples": 0, "loss": 0.0, "accuracy": 0.0},
+        ),
+        _flower_reply(
+            client_id="client-1",
+            metrics={"num-examples": 2, "loss": 0.5, "accuracy": 0.8},
+        ),
+        _flower_reply(client_id="client-2", metrics={"num-examples": 0, "loss": 0.0}),
+        _flower_reply(
+            client_id="client-1",
+            metrics={"num-examples": 2, "loss": float("nan"), "accuracy": 0.9},
+        ),
+    ]
+    for mod in (quick, llm):
+        eval_nodes = mod.collect_eval_nodes(eval_replies)
+        assert set(eval_nodes) == {"client-1"}
+        assert eval_nodes["client-1"]["eval-row"]["val_loss"] == 0.5
+    assert quick.collect_eval_nodes(eval_replies)["client-1"]["eval-row"] == {
+        "val_loss": 0.5,
+        "val_accuracy": 0.9,
+    }
+
+    train_replies = [
+        _flower_reply(
+            client_id="client-0",
+            steps=[{"step": 1, "train_loss": 0.0, "train_accuracy": 0.0}],
+            metrics={"num-examples": 0, "train_loss": 0.0, "train_accuracy": 0.0},
+        ),
+        _flower_reply(
+            client_id="client-1",
+            steps=[{"step": 1, "train_loss": 1.0, "train_accuracy": 0.5}],
+            metrics={"num-examples": 4, "train_loss": 1.0, "train_accuracy": 0.5},
+        ),
+    ]
+    quick_nodes = quick.collect_train_nodes(train_replies)
+    assert quick_nodes["client-0"]["train-row"] == {}
+    assert quick_nodes["client-1"]["train-row"] == {"train_loss": 1.0, "train_accuracy": 0.5}
+    llm_nodes = llm.collect_train_nodes(train_replies)
+    assert llm_nodes["client-0"]["train-row"] == {}
+    assert llm_nodes["client-1"]["train-row"] == {"train_loss": 1.0}
+
+    edge_reply = _flower_reply(
+        client_id="client-0",
+        steps=[
+            {"step": float("inf"), "train_loss": 1.0},
+            {"step": 0.5, "train_loss": 2.0},
+            {"step": True, "train_loss": 3.0},
+            {"step": 3, "train_loss": 4.0},
+            {"step": 3, "train_loss": 5.0},
+        ],
+    )
+    expected_edge = [
+        {"step": 1, "train_loss": 1.0},
+        {"step": 2, "train_loss": 2.0},
+        {"step": 3, "train_loss": 5.0},
+    ]
+    assert quick.parse_step_rows(edge_reply) == expected_edge
+    assert llm.parse_step_rows(edge_reply) == expected_edge
+    assert quick._normalise_node_payloads(
+        [
+            {
+                "client-id": "client-0",
+                "step-rows": [
+                    {"step": float("inf"), "train_loss": 1.0},
+                    {"step": True, "train_loss": 2.0},
+                    {"step": 0.5, "train_loss": 3.0},
+                    {"step": 1, "train_loss": 4.0},
+                ],
+            }
+        ]
+    ) == [
+        {
+            "client-id": "client-0",
+            "step-rows": [{"step": 1, "train_loss": 4.0}],
+            "train-row": {},
+            "eval-row": {},
+        }
+    ]
+
+    duplicate_step_reply = _flower_reply(
+        client_id="client-1",
+        steps=[
+            {"step": 1, "train_loss": 10.0},
+            {"step": 1, "train_loss": 2.0},
+        ],
+    )
+    assert quick.aggregate_step_metrics([duplicate_step_reply]) == [{"step": 1, "train_loss": 2.0}]
+    assert llm.aggregate_step_metrics([duplicate_step_reply]) == [{"step": 1, "train_loss": 2.0}]
+
+    logged: list[tuple[dict[str, float], dict[str, Any]]] = []
+    saved: list[dict[str, Any]] = []
+
+    class RoundReporter:
+        def begin(self) -> None:
+            pass
+
+        def log(self, row: dict[str, float], **kwargs: Any) -> None:
+            logged.append((row, kwargs))
+
+        def log_node(self, node_id: str, row: dict[str, float], **kwargs: Any) -> None:
+            pass
+
+        def save(self, files: Path, **kwargs: Any) -> None:
+            saved.append(kwargs)
+
+    def write_checkpoint(directory: Path, arrays: Any) -> None:
+        (directory / "model.pt").write_text(str(arrays), encoding="utf-8")
+
+    quick.report_round(
+        RoundReporter(),
+        1,
+        "weights",
+        {"train_loss": 1.5, "train_accuracy": 0.5},
+        {"loss": 0.7, "accuracy": 0.8},
+        write_checkpoint=write_checkpoint,
+        step_metrics=[
+            {"step": 3, "train_loss": 0.9},
+            {"step": 1, "train_loss": 1.5},
+        ],
+    )
+    assert logged[-1] == ({"val_loss": 0.7, "val_accuracy": 0.8}, {"step": 3, "epoch": 1})
+    assert saved == [{"round": 1, "step": 3}]
+
+
 def test_flower_apps_reference_upstream_attribution() -> None:
     quickstart_readme = (QUICKSTART_DIR / "README.md").read_text(encoding="utf-8")
     assert "flwr new @flwrlabs/quickstart-huggingface" in quickstart_readme
@@ -1110,6 +1241,47 @@ def test_quickstart_evaluate_returns_metrics_only(
     assert reply.content["config"]["client-id"] == "client-0"
     assert reply.content["metrics"]["accuracy"] == 0.75
     assert reply.content["metrics"]["num-examples"] == len(testloader.dataset)
+
+
+def test_quickstart_train_attaches_client_id_and_step_metrics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("flwr")
+    from flwr.app import ArrayRecord, RecordDict
+
+    client = _import_app(QUICKSTART_DIR, "quickstart_ds_hub", "client_app")
+    model = torch.nn.Linear(2, 2)
+    trainloader = SimpleNamespace(dataset=[1, 2, 3])
+    monkeypatch.setattr(client, "load_data", lambda *args, **kwargs: (trainloader, None))
+    monkeypatch.setattr(client, "get_model", lambda *args, **kwargs: model)
+    monkeypatch.setattr(
+        client,
+        "train_fn",
+        lambda *args, **kwargs: (0.5, 0.8, [{"step": 1, "train_loss": 0.6}]),
+    )
+    context = SimpleNamespace(
+        node_config={"partition-id": 1, "num-partitions": 2},
+        run_config={
+            "model-name": "ns/bert-tiny",
+            "dataset-name": "ns/imdb",
+            "model-revision": "main",
+            "dataset-revision": "main",
+            "max-seq-length": 16,
+            "batch-size": 4,
+            "num-labels": 2,
+        },
+    )
+    msg = _make_message(
+        RecordDict({"arrays": ArrayRecord(model.state_dict())}),
+        message_type="train",
+    )
+    reply = client.train(msg, context)
+    assert reply.content["config"]["client-id"] == "client-1"
+    assert json.loads(reply.content["config"]["step-metrics"]) == [{"step": 1, "train_loss": 0.6}]
+    assert reply.content["metrics"]["train_loss"] == 0.5
+    assert reply.content["metrics"]["train_accuracy"] == 0.8
+    assert reply.content["metrics"]["num-examples"] == 3
 
 
 def test_quickstart_server_bool_parsing() -> None:
@@ -1599,10 +1771,79 @@ def test_flowertune_step_history_callback_captures_logs() -> None:
     )
     callback.on_log(None, SimpleNamespace(global_step=7), None, logs={"eval_loss": 1.0})
     callback.on_log(None, SimpleNamespace(global_step=0), None, logs={"loss": 0.9})
+    callback.on_log(None, SimpleNamespace(global_step=8), None, logs={"loss": float("nan")})
+    callback.on_log(
+        None,
+        SimpleNamespace(global_step=9),
+        None,
+        logs={"loss": 0.8, "learning_rate": float("inf"), "grad_norm": float("nan")},
+    )
     assert callback.rows == [
         {"step": 7, "train_loss": 1.2, "learning_rate": 0.0002, "grad_norm": 0.5},
         {"step": 2, "train_loss": 0.9},
+        {"step": 9, "train_loss": 0.8},
     ]
+
+
+def test_flowertune_train_attaches_client_id_and_step_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    pytest.importorskip("peft")
+    pytest.importorskip("trl")
+    pytest.importorskip("flwr")
+    from flwr.app import ArrayRecord, ConfigRecord, RecordDict
+
+    client = _import_app(LLM_DIR, "flowertune_llm_ds_hub", "client_app")
+
+    class FakeTrainer:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def add_callback(self, callback: Any) -> None:
+            callback.on_log(None, SimpleNamespace(global_step=1), None, logs={"loss": 0.5})
+            callback.on_log(None, SimpleNamespace(global_step=2), None, logs={"loss": 0.25})
+
+        def train(self) -> SimpleNamespace:
+            return SimpleNamespace(training_loss=0.3)
+
+    monkeypatch.setattr(client, "SFTConfig", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(client, "SFTTrainer", FakeTrainer)
+    monkeypatch.setattr(client, "parse_quantization", lambda value: 0)
+    monkeypatch.setattr(client, "load_data", lambda *args, **kwargs: ["sample"])
+    monkeypatch.setattr(client, "get_tokenizer", lambda *args, **kwargs: SimpleNamespace())
+    monkeypatch.setattr(client, "get_model", lambda *args, **kwargs: SimpleNamespace())
+    monkeypatch.setattr(client, "set_adapter_state_dict", lambda *args: None)
+    monkeypatch.setattr(client, "get_adapter_state_dict", lambda model: {"w": torch.zeros(1)})
+    context = SimpleNamespace(
+        node_config={"partition-id": 2, "num-partitions": 3},
+        run_config={
+            "num-server-rounds": 2,
+            "model.name": "ns/smollm2",
+            "dataset.name": "ns/alpaca",
+            "train.seq-length": 32,
+            "train.batch-size": 1,
+            "train.epochs": 1,
+        },
+    )
+    msg = _make_message(
+        RecordDict(
+            {
+                "arrays": ArrayRecord({"w": torch.zeros(1)}),
+                "config": ConfigRecord({"server-round": 1, "save-path": str(tmp_path)}),
+            }
+        ),
+        message_type="train",
+    )
+    reply = client.train(msg, context)
+    assert reply.content["config"]["client-id"] == "client-2"
+    assert json.loads(reply.content["config"]["step-metrics"]) == [
+        {"step": 1, "train_loss": 0.5},
+        {"step": 2, "train_loss": 0.25},
+    ]
+    assert reply.content["metrics"]["train_loss"] == 0.3
+    assert reply.content["metrics"]["num-examples"] == 1
 
 
 def test_flowertune_evaluate_returns_metrics_only(
@@ -1711,3 +1952,5 @@ def test_flowertune_empty_eval_reply_carries_client_id(monkeypatch: pytest.Monke
     assert "arrays" not in reply.content
     assert reply.content["metrics"]["num-examples"] == 0
     assert reply.content["config"]["client-id"] == "client-1"
+    reporting = _import_app(LLM_DIR, "flowertune_llm_ds_hub", "reporting")
+    assert reporting.collect_eval_nodes([reply]) == {}

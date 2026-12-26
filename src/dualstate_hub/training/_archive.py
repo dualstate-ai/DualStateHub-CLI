@@ -206,9 +206,10 @@ def build_node_metrics_files(
         if prior is not None:
             raise CheckpointManifestError(f"duplicate node id '{node_id}' collides with '{prior}'")
         seen[key] = node_id
-        if not rows:
+        normalized = merge_history(rows)
+        if not normalized:
             continue
-        safe_rows = [cast(dict[str, Any], redact_secrets(dict(row))) for row in rows]
+        safe_rows = [cast(dict[str, Any], redact_secrets(dict(row))) for row in normalized]
         prefix = f"nodes/{node_id}"
         files[f"{prefix}/history.csv"] = (
             "metric",

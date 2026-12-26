@@ -7,6 +7,7 @@ https://github.com/adap/flower/tree/main/examples/flowertune-llm
 from __future__ import annotations
 
 import json
+import math
 import os
 import warnings
 from pathlib import Path
@@ -43,16 +44,21 @@ class _StepHistoryCallback(TrainerCallback):
         loss = logs.get("loss")
         if isinstance(loss, bool) or not isinstance(loss, (int, float)):
             return None
+        loss_value = float(loss)
+        if not math.isfinite(loss_value):
+            return None
         raw_step = getattr(state, "global_step", None)
         if isinstance(raw_step, int) and raw_step > 0:
             step = raw_step
         else:
             step = len(self.rows) + 1
-        row: dict[str, float] = {"step": step, "train_loss": float(loss)}
+        row: dict[str, float] = {"step": step, "train_loss": loss_value}
         for key in ("learning_rate", "grad_norm"):
             value = logs.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
-                row[key] = float(value)
+                number = float(value)
+                if math.isfinite(number):
+                    row[key] = number
         self.rows.append(row)
         return None
 

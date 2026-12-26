@@ -83,8 +83,25 @@ def metric_value(record: Any, key: str) -> float | None:
     except (KeyError, TypeError):
         return None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        number = float(value)
+        if math.isfinite(number):
+            return number
     return None
+
+
+def _has_examples(metrics: Any) -> bool:
+    count = metric_value(metrics, "num-examples")
+    return count is None or count > 0
+
+
+def _positive_step(value: Any, default: int | None = None) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    number = float(value)
+    if not math.isfinite(number):
+        return default
+    step = int(number)
+    return step if step > 0 else default
 
 
 def build_metric_row(train_metrics: Any, eval_metrics: Any) -> dict[str, float]:
@@ -137,11 +154,7 @@ def parse_step_rows(reply: Any) -> list[dict[str, float]]:
     for index, raw in enumerate(raw_rows, start=1):
         if not isinstance(raw, dict):
             continue
-        raw_step = raw.get("step")
-        if isinstance(raw_step, (int, float)) and not isinstance(raw_step, bool) and raw_step > 0:
-            step = int(raw_step)
-        else:
-            step = index
+        step = _positive_step(raw.get("step"), index) or index
         scalars: dict[str, float] = {}
         for key, value in raw.items():
             if key in ("step", "epoch"):
@@ -172,7 +185,8 @@ def collect_train_nodes(replies: Iterable[Any]) -> dict[str, dict[str, Any]]:
             step = int(row["step"])
             scalars = {name: value for name, value in row.items() if name != "step"}
             entry["steps"].setdefault(step, {}).update(scalars)
-        train_row = build_metric_row(reply_metrics(reply), None)
+        metrics = reply_metrics(reply)
+        train_row = build_metric_row(metrics, None) if _has_examples(metrics) else {}
         if train_row:
             entry["train-row"].update(train_row)
     return nodes
@@ -185,7 +199,10 @@ def collect_eval_nodes(replies: Iterable[Any]) -> dict[str, dict[str, Any]]:
         client_id = client_id_from_reply(reply)
         if client_id is None:
             continue
-        eval_row = build_metric_row(None, reply_metrics(reply))
+        metrics = reply_metrics(reply)
+        if not _has_examples(metrics):
+            continue
+        eval_row = build_metric_row(None, metrics)
         if not eval_row:
             continue
         key = client_id.lower()
@@ -252,11 +269,8 @@ def _normalise_node_payloads(
         for raw_row in payload.get("step-rows", ()):
             if not isinstance(raw_row, Mapping):
                 continue
-            try:
-                step = int(raw_row.get("step"))
-            except (TypeError, ValueError):
-                continue
-            if step <= 0:
+            step = _positive_step(raw_row.get("step"))
+            if step is None:
                 continue
             scalars = {
                 str(name): float(value)
@@ -298,39 +312,9 @@ def aggregate_step_metrics(replies: Iterable[Message]) -> list[dict[str, float]]
     """Collect and average per-step client training metrics by local step."""
     per_step: dict[int, list[dict[str, float]]] = {}
     for reply in replies:
-        try:
-            payload = reply.content["config"][STEP_METRICS_KEY]
-        except (KeyError, TypeError):
-            continue
-        if not isinstance(payload, str):
-            continue
-        try:
-            raw_rows = json.loads(payload)
-        except ValueError:
-            continue
-        if not isinstance(raw_rows, list):
-            continue
-        for index, raw in enumerate(raw_rows, start=1):
-            if not isinstance(raw, dict):
-                continue
-            raw_step = raw.get("step")
-            if (
-                isinstance(raw_step, (int, float))
-                and not isinstance(raw_step, bool)
-                and raw_step > 0
-            ):
-                step = int(raw_step)
-            else:
-                step = index
-            scalars: dict[str, float] = {}
-            for key, value in raw.items():
-                if key in ("step", "epoch"):
-                    continue
-                if isinstance(value, bool) or not isinstance(value, (int, float)):
-                    continue
-                number = float(value)
-                if math.isfinite(number):
-                    scalars[str(key)] = number
+        for step_row in parse_step_rows(reply):
+            step = int(step_row["step"])
+            scalars = {name: value for name, value in step_row.items() if name != "step"}
             if scalars:
                 per_step.setdefault(step, []).append(scalars)
     rows: list[dict[str, float]] = []
@@ -409,11 +393,7 @@ def report_round(
     step_rows = [dict(row) for row in step_metrics]
     steps: list[int] = []
     for index, row in enumerate(step_rows, start=1):
-        raw_step = row.get("step", index)
-        if isinstance(raw_step, (int, float)) and not isinstance(raw_step, bool) and raw_step > 0:
-            step = int(raw_step)
-        else:
-            step = index
+        step = _positive_step(row.get("step"), index) or index
         scalars = {
             str(key): float(value)
             for key, value in row.items()
@@ -426,10 +406,10 @@ def report_round(
             reporter.log(scalars, step=step, epoch=server_round)
             steps.append(step)
     if steps:
+        save_step = max(steps)
         eval_row = build_metric_row(None, eval_metrics)
         if eval_row:
-            reporter.log(eval_row, step=steps[-1], epoch=server_round)
-        save_step = steps[-1]
+            reporter.log(eval_row, step=save_step, epoch=server_round)
     else:
         row = build_metric_row(train_metrics, eval_metrics)
         if row:

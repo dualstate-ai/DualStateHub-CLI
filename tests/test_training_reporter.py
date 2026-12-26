@@ -470,6 +470,44 @@ def test_reporter_node_step_counters_are_independent_and_begin_resets() -> None:
     assert float(node0[0]["train_loss"]) == 3.0
 
 
+def test_reporter_log_node_normalises_out_of_order_steps() -> None:
+    api = _FakeApi()
+    reporter = CheckpointReporter(api, run_id="run_x", repo="alice/ckpt", mode="simulation")
+    reporter.begin()
+    reporter.log_node("client-0", {"train_loss": 0.4}, step=2, epoch=1)
+    reporter.log_node("client-0", {"train_loss": 0.9}, step=1, epoch=1)
+    reporter.save()
+
+    snapshot = api.pushes[0][1]
+    rows = list(csv.DictReader(io.StringIO(snapshot["contents"]["nodes/client-0/history.csv"])))
+    assert [row["step"] for row in rows] == ["1", "2"]
+    assert float(rows[0]["train_loss"]) == 0.9
+    assert float(rows[1]["train_loss"]) == 0.4
+    summary = json.loads(snapshot["contents"]["nodes/client-0/summary.json"])
+    assert summary["total_steps"] == 2
+    assert summary["last"]["train_loss"] == 0.4
+    assert summary["min"]["train_loss"] == 0.4
+    assert summary["max"]["train_loss"] == 0.9
+
+
+def test_archive_node_files_normalise_unsorted_duplicate_rows() -> None:
+    files = build_node_metrics_files(
+        {
+            "client-0": [
+                {"step": 2, "loss": 0.4},
+                {"step": 1, "loss": 0.9, "_internal": "x"},
+                {"step": 1, "loss": 0.8},
+            ]
+        }
+    )
+    rows = list(csv.DictReader(io.StringIO(files["nodes/client-0/history.csv"][1].decode())))
+    assert [row["step"] for row in rows] == ["1", "2"]
+    assert float(rows[0]["loss"]) == 0.8
+    assert "_internal" not in rows[0]
+    summary = json.loads(files["nodes/client-0/summary.json"][1])
+    assert summary["last"]["loss"] == 0.4
+
+
 def test_archive_node_files_validate_ids_and_reject_case_duplicates() -> None:
     with pytest.raises(CheckpointManifestError):
         build_node_metrics_files({"../bad": [{"step": 1, "loss": 1.0}]})
