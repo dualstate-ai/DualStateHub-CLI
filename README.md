@@ -276,15 +276,17 @@ dependencies and reference outputs:
 
 Each of those trainers supports `--dry-run` for a token-free local check.
 
-The directory also includes two standalone Flower apps that load their model,
-tokenizer, and dataset snapshots through the DualState Hub SDK and run with
-`flwr run`:
+The directory also includes federated learning apps that load their model,
+tokenizer, and dataset snapshots through the DualState Hub SDK:
 
 - [Flower quickstart](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/quickstart-ds-hub):
   a Flower app that trains a BERT-tiny classifier on an IMDB-style dataset.
 - [FlowerTune LLM](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/flowertune-llm-ds-hub):
   a Flower LoRA SFT app built on `transformers`, `peft`, `trl`, and
   `bitsandbytes` that can push the final global adapter back to the hub.
+- [NVIDIA FLARE quickstart](https://github.com/dualstate-ai/DualStateHub-CLI/tree/main/examples/quickstart-ds-hub-nvflare):
+  an NVIDIA FLARE simulation that trains a BERT-tiny classifier and can push
+  per-round global checkpoints and per-site histories to the hub.
 
 See the
 [examples catalogue](https://github.com/dualstate-ai/DualStateHub-CLI/blob/main/examples/README.md)

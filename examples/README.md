@@ -5,8 +5,8 @@ trainers in [Local trainers](#local-trainers) train on real public datasets with
 frozen held-out splits, record the canonical metric contract, write loadable
 checkpoint snapshots, and push uploads through `CheckpointReporter`, so runs,
 metrics, and artifacts are visible in DualState Hub. The
-[Flower federated learning apps](#flower-federated-learning-apps) cover
-simulation and federated workflows.
+[federated learning apps](#federated-learning-apps) cover simulation and
+federated workflows with Flower and NVIDIA FLARE.
 
 ## Local trainers
 
@@ -115,47 +115,62 @@ Common options on all three scripts:
 All examples accept the standard SDK environment variables, including
 `DS_HUB_ENDPOINT`, `DS_HUB_OCI`, `DS_HUB_HOME`, and `DS_HUB_TOKEN`.
 
-## Flower federated learning apps
+## Federated learning apps
 
-Two standalone Flower (`flwr`) apps live next to the local trainers. They use
-the modern Flower Message API and load models, tokenizers, and datasets from
-DualState Hub snapshots through the `dualstate-hub` SDK instead of Hugging Face
-Hub. Install each app from its own directory with `uv`; use `--extra cpu` for
-CPU, or `--extra cuda` / `--extra rocm` for NVIDIA or AMD GPU builds (see each
-app README for details).
+Standalone Flower (`flwr`) and NVIDIA FLARE apps live next to the local
+trainers. They load models, tokenizers, and datasets from DualState Hub
+snapshots through the `dualstate-hub` SDK instead of Hugging Face Hub. The
+Flower apps use the modern Flower Message API; the NVIDIA FLARE app uses
+`FedAvgRecipe` with a classic Client API training loop. Install each app from
+its own directory with `uv`; use `--extra cpu` for CPU, or `--extra cuda` /
+`--extra rocm` for NVIDIA or AMD GPU builds (see each app README for details).
 
 | App | Task | DualState Hub usage |
 | :-- | :-- | :-- |
-| [quickstart-ds-hub](quickstart-ds-hub/README.md) | Federated sequence classification with a BERT-tiny model on an IMDB-style dataset | Downloads model and dataset snapshots via the SDK; partitions the dataset IID across clients; optionally records run metrics and per-round checkpoints |
-| [flowertune-llm-ds-hub](flowertune-llm-ds-hub/README.md) | Federated LLM LoRA fine-tuning with `transformers`, `peft`, `trl`, and `bitsandbytes` | Downloads base model and dataset via the SDK; optionally records run metrics and per-round checkpoints and pushes the final global LoRA adapter back to DualState Hub |
+| [quickstart-ds-hub](quickstart-ds-hub/README.md) | Flower federated sequence classification with a BERT-tiny model on an IMDB-style dataset | Downloads model and dataset snapshots via the SDK; partitions the dataset IID across clients; optionally records run metrics and per-round checkpoints |
+| [flowertune-llm-ds-hub](flowertune-llm-ds-hub/README.md) | Flower federated LLM LoRA fine-tuning with `transformers`, `peft`, `trl`, and `bitsandbytes` | Downloads base model and dataset via the SDK; optionally records run metrics and per-round checkpoints and pushes the final global LoRA adapter back to DualState Hub |
+| [quickstart-ds-hub-nvflare](quickstart-ds-hub-nvflare/README.md) | NVIDIA FLARE simulation of sequence classification with a BERT-tiny model on an IMDB-style dataset | Downloads model and dataset snapshots via the SDK; partitions the dataset IID across simulated sites; optionally records run metrics and per-round global checkpoints from a server-side persistor |
 
-Both apps accept `push-to-hub=true` to create a federated `simulation` run, log
-canonical per-round metrics, and upload immutable `round-NNNN` checkpoints
-through `CheckpointReporter`. Flowertune also publishes the final adapter to
-`output-repo`. Omit `push-to-hub` to run without creating a Hub run.
+The Flower apps accept `push-to-hub=true` to create a federated `simulation`
+run, log canonical per-round metrics, and upload immutable `round-NNNN`
+checkpoints through `CheckpointReporter`. Flowertune also publishes the final
+adapter to `output-repo`. Omit `push-to-hub` to run without creating a Hub run.
+The NVIDIA FLARE app accepts the `--push-to-hub` flag and follows the same
+metric and node-history layout; each uploaded checkpoint also records
+`flare_round` (0-based) in its config while the label and round stay 1-based.
 
 Each pushed round keeps the client-averaged aggregate in root `history.csv` and
-`summary.json` and adds per-client histories at
+`summary.json` and adds per-node histories at
 `nodes/<node-id>/history.csv` and `nodes/<node-id>/summary.json` (for example
-`client-0`, `client-1`), all declared as kind `metric` in the upload manifest.
-The node files use the same `step,epoch,<scalars>` schema with steps restarting
-at 1 each round; each client's eval metrics land on its own final step row.
+`client-0`, `client-1` or `site-1`, `site-2`), all declared as kind `metric` in
+the upload manifest. The node files use the same `step,epoch,<scalars>` schema
+with steps restarting at 1 each round; each client's eval metrics land on its
+own final step row.
 
 ```bash
-# Quickstart (CPU), with optional Hub metrics and checkpoint push
+# Flower quickstart (CPU), with optional Hub metrics and checkpoint push
 cd examples/quickstart-ds-hub
 uv sync --extra cpu
 uv run --extra cpu flwr run . --stream \
   --run-config 'push-to-hub=true checkpoint-repo="your-namespace/quickstart-ds-hub-flower"'
 
-# Federated LLM fine-tuning (LoRA) on CPU, with optional metrics, checkpoints, and adapter push
+# FlowerTune LLM fine-tuning (LoRA) on CPU, with optional metrics, checkpoints, and adapter push
 cd examples/flowertune-llm-ds-hub
 uv sync --extra cpu
 uv run --extra cpu flwr run . --stream \
   --run-config 'model.quantization=0 train.bf16=false push-to-hub=true output-repo="your-namespace/flowertune-llm-lora" checkpoint-repo="your-namespace/flowertune-llm-ds-hub-flower"'
+
+# NVIDIA FLARE quickstart simulation (CPU), with optional Hub metrics and per-round push
+cd examples/quickstart-ds-hub-nvflare
+uv sync --extra cpu
+uv run --extra cpu python job.py --num-clients 2 --num-rounds 2 --push-to-hub \
+  --checkpoint-repo your-namespace/quickstart-ds-hub-nvflare
 ```
 
-Both apps are adapted from Flower's examples
+The Flower apps are adapted from Flower's examples
 ([`quickstart-huggingface`](https://github.com/adap/flower/tree/main/examples/quickstart-huggingface)
 and [`flowertune-llm`](https://github.com/adap/flower/tree/main/examples/flowertune-llm));
-see their READMEs for configuration, authentication, and attribution.
+the NVIDIA FLARE app is adapted from NVIDIA FLARE 2.9.2's
+[`hello-pt`](https://github.com/NVIDIA/NVFlare/tree/2.9.2/examples/hello-world/hello-pt)
+and [`hello-huggingface`](https://github.com/NVIDIA/NVFlare/tree/2.9.2/examples/hello-world/hello-huggingface)
+examples. See their READMEs for configuration, authentication, and attribution.

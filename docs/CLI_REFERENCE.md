@@ -468,6 +468,13 @@ ds_hub checkpoint push ./round-1 --run <run-id> --repo alice/site1-flare \
   round before rotation. In Python, use `CheckpointReporter(..., background=True)`
   so hub uploads stay off the training critical path.
 
+For a working server-side uploader reference, see
+[`examples/quickstart-ds-hub-nvflare`](../examples/quickstart-ds-hub-nvflare/README.md):
+its `HubPTFileModelPersistor` snapshots the aggregated global model each round,
+pushes synchronous `round-NNNN` labels, records `flare_round` in the checkpoint
+config, and logs per-site `nodes/site-<n>/` curves, so one server job owns the
+checkpoint repository instead of per-site pushes.
+
 See [PYTHON_SDK_GUIDE.md](PYTHON_SDK_GUIDE.md) for complete PyTorch, scikit-learn,
 custom, Flower, and NVIDIA FLARE code examples.
 

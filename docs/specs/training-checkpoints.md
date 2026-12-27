@@ -387,6 +387,11 @@ The package imports no training library at module load; importing
     writes trainer checkpoints with limits (no DeepSpeed/FSDP, no
     `load_best_model_at_end=True`, one patched trainer per process,
     `save_total_limit` rotation), so upload each round before rotation.
+    [`examples/quickstart-ds-hub-nvflare`](../../examples/quickstart-ds-hub-nvflare/README.md)
+    is the server-side aggregate-upload reference: one `HubPTFileModelPersistor`
+    pushes 1-based `round-NNNN` labels with `config.flare_round`, writes
+    per-site `nodes/site-<n>/history.csv` and `summary.json` as kind `metric`,
+    and stages `model.pt` plus `config.json` each round.
 
 See `docs/PYTHON_SDK_GUIDE.md` and `docs/CLI_REFERENCE.md` for full PyTorch,
 scikit-learn, custom, Flower, and NVIDIA FLARE examples.
