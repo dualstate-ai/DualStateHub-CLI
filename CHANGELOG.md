@@ -2,6 +2,23 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.4.5
+
+### Examples
+
+- Added `quickstart-ds-hub-nvflare`, an NVIDIA FLARE 2.9.2 simulation example
+  that loads model and dataset snapshots through the DualState Hub SDK, trains
+  a BERT-tiny sequence classifier across simulated sites, and optionally
+  creates a federated `simulation` run through a server-side persistor that
+  pushes immutable per-round global checkpoints, aggregate and per-site node
+  curves, and `flare_round` provenance to DualState Hub.
+
+### Documentation
+
+- Documented the NVIDIA FLARE quickstart example in the examples catalogue,
+  Python SDK guide, CLI reference, and training checkpoint spec as the
+  server-side aggregate-upload reference.
+
 ## 0.4.4
 
 ### Federated metrics
