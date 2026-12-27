@@ -11,6 +11,9 @@ sequence-classification model (`prajjwal1/bert-tiny` by default) on an
 IMDB-style dataset. Every model, tokenizer, and dataset snapshot is downloaded
 through the DualState Hub SDK; nothing is fetched from `huggingface.co`.
 
+NVIDIA FLARE 2.9.2 simulation runs natively on Linux AMD GPUs with the ROCm
+7.2 PyTorch build; no NVIDIA GPU is required.
+
 The example uses NVIDIA FLARE 2.9.2's current APIs:
 
 - `nvflare.app_opt.pt.recipes.fedavg.FedAvgRecipe` with `SimEnv` for simulation
@@ -40,13 +43,36 @@ and are mutually exclusive.
 
 ## Authenticate to DualState Hub
 
-The model and dataset snapshots are DualState Hub repositories and require a
-token. Authenticate once with the CLI, or export `DS_HUB_TOKEN` in the shell:
+Public mirrored snapshots such as `prajjwal1/bert-tiny` and `stanfordnlp/imdb`
+download without a token. Private repositories and `--push-to-hub` uploads
+require authentication: mint a `dshub_...` token in the DualState Hub web
+interface and either store it or export it in the shell:
 
 ```bash
 ds_hub auth login --token dshub_...
 # or: export DS_HUB_TOKEN=dshub_...
 ```
+
+The SDK reads only its own `DS_HUB_*` variables and never reads `HF_*`. If a
+repository is missing or credentials are invalid, the example fails with an
+actionable message instead of falling back to Hugging Face Hub.
+
+## NVIDIA FLARE on AMD ROCm
+
+NVIDIA FLARE 2.9.2 simulation runs end-to-end on Linux AMD GPUs with the ROCm
+7.2 PyTorch build, no NVIDIA GPU required. This example works on ROCm out of
+the box because:
+
+- It depends on plain `nvflare>=2.9.2,<2.10`, never `nvflare[PT]` or
+  `nvflare[app-opt]` (which pull PyPI CUDA wheels), and selects PyTorch from
+  explicit wheel indexes through mutually exclusive `--extra rocm`,
+  `--extra cuda`, and `--extra cpu` extras.
+- Multi-GPU simulation with `--gpu-config 0,1` assigns one GPU per simulated
+  site via `CUDA_VISIBLE_DEVICES`, which ROCm PyTorch honors directly; each
+  site trains on its assigned AMD GPU as local `cuda:0`.
+- The full federated simulation path (DualState Hub snapshots, `FedAvgRecipe`,
+  per-site curves, and immutable per-round Hub checkpoints) runs identically on
+  AMD ROCm, NVIDIA CUDA, and CPU.
 
 ## Run the simulation
 
@@ -62,10 +88,12 @@ Run on Linux AMD GPUs with the ROCm build:
 uv run --extra rocm python job.py --gpu-config 0,1
 ```
 
-`--gpu-config` is passed directly to `SimEnv`. To force CPU execution in an
-environment where GPUs are visible, run `CUDA_VISIBLE_DEVICES= python job.py`.
-Pass `--launch-external-process` to launch each site's training script as a
-separate Python process instead of running it in-process.
+`--gpu-config` is passed directly to `SimEnv`. When it is empty, NVFlare uses
+its default: all visible GPUs are available to every site, or CPU runs when no
+GPUs are visible. To force CPU execution in an environment where GPUs are
+visible, run `CUDA_VISIBLE_DEVICES= python job.py`. Pass
+`--launch-external-process` to launch each site's training script as a separate
+Python process instead of running it in-process.
 
 Point at different snapshots with `--model-name`, `--model-revision`,
 `--dataset-name`, and `--dataset-revision`, for example:
@@ -92,7 +120,7 @@ dependencies are required to render the help output).
 | `--batch-size` | `32` | Per-site batch size |
 | `--max-seq-length` | `256` | Tokenization max length |
 | `--num-labels` | `2` | Classification labels |
-| `--gpu-config` | `""` | `SimEnv` GPU assignment string; empty uses CPU |
+| `--gpu-config` | `""` | `SimEnv` GPU assignment string; empty uses NVFlare's default (all visible GPUs, or CPU when none are visible) |
 | `--workspace-root` | `/tmp/nvflare/simulation` | Simulation workspace root |
 | `--launch-external-process` | `false` | Launch trainers as external processes |
 | `--push-to-hub` | `false` | Create a DualState Hub run and push each round |
@@ -118,17 +146,18 @@ The simulation writes its workspace under
 
 - `app_server/FL_global_model.pt`: latest aggregated global model.
 - `app_server/best_FL_global_model.pt`: best global model selected by NVFlare's
-  `IntimeModelSelector` on `val_accuracy` (higher is better).
+  `IntimeModelSelector` on `val_accuracy` (higher is better); selection starts
+  from round 1 because round 0 is skipped.
 - `metrics/round_metrics.jsonl`: one record per round with per-site and
   aggregated metrics.
 - `metrics/metrics_summary.json`: final aggregated metrics and best-round
   selection info.
 
 Round semantics: FLARE rounds are 0-based. In round 0 each site evaluates the
-initial model before its local training step, so round 0's validation metrics
-describe the initial model. NVFlare only selects and saves
-`best_FL_global_model.pt` after comparing at least two rounds, so use
-`--num-rounds 2` or more to produce it.
+untrained initial model before its local training step, so round 0's
+validation metrics describe the initial model. `IntimeModelSelector` skips
+round 0 (`current_round == 0`) and begins selecting `best_FL_global_model.pt`
+from round 1 onward, so `--num-rounds 2` or more is required to produce it.
 
 ## Push runs to DualState Hub
 

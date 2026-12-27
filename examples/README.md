@@ -129,7 +129,7 @@ its own directory with `uv`; use `--extra cpu` for CPU, or `--extra cuda` /
 | :-- | :-- | :-- |
 | [quickstart-ds-hub](quickstart-ds-hub/README.md) | Flower federated sequence classification with a BERT-tiny model on an IMDB-style dataset | Downloads model and dataset snapshots via the SDK; partitions the dataset IID across clients; optionally records run metrics and per-round checkpoints |
 | [flowertune-llm-ds-hub](flowertune-llm-ds-hub/README.md) | Flower federated LLM LoRA fine-tuning with `transformers`, `peft`, `trl`, and `bitsandbytes` | Downloads base model and dataset via the SDK; optionally records run metrics and per-round checkpoints and pushes the final global LoRA adapter back to DualState Hub |
-| [quickstart-ds-hub-nvflare](quickstart-ds-hub-nvflare/README.md) | NVIDIA FLARE simulation of sequence classification with a BERT-tiny model on an IMDB-style dataset | Downloads model and dataset snapshots via the SDK; partitions the dataset IID across simulated sites; optionally records run metrics and per-round global checkpoints from a server-side persistor |
+| [quickstart-ds-hub-nvflare](quickstart-ds-hub-nvflare/README.md) | NVIDIA FLARE simulation of sequence classification with a BERT-tiny model on an IMDB-style dataset; runs on CPU, NVIDIA CUDA, and Linux AMD GPUs with the ROCm 7.2 PyTorch build | Downloads model and dataset snapshots via the SDK; partitions the dataset IID across simulated sites; optionally records run metrics and per-round global checkpoints from a server-side persistor |
 
 The Flower apps accept `push-to-hub=true` to create a federated `simulation`
 run, log canonical per-round metrics, and upload immutable `round-NNNN`

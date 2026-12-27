@@ -9,12 +9,10 @@ https://github.com/NVIDIA/NVFlare/tree/2.9.2/examples/hello-world/hello-huggingf
 from __future__ import annotations
 
 import argparse
-import os
 import shlex
 import sys
+from contextlib import chdir
 from pathlib import Path
-
-from quickstart_ds_hub_nvflare.config import DEFAULT_CONFIG
 
 EXAMPLE_DIR = Path(__file__).resolve().parent
 PACKAGE_DIR = EXAMPLE_DIR / "quickstart_ds_hub_nvflare"
@@ -22,6 +20,8 @@ TRAIN_SCRIPT = str((PACKAGE_DIR / "client.py").relative_to(EXAMPLE_DIR))
 
 if str(EXAMPLE_DIR) not in sys.path:
     sys.path.insert(0, str(EXAMPLE_DIR))
+
+from quickstart_ds_hub_nvflare.config import DEFAULT_CONFIG  # noqa: E402
 
 HELP = {
     "num-clients": "Number of simulated client sites (site-1..site-N).",
@@ -34,7 +34,10 @@ HELP = {
     "batch-size": "Per-site training and evaluation batch size.",
     "max-seq-length": "Tokenization maximum sequence length.",
     "num-labels": "Number of classification labels.",
-    "gpu-config": "FLARE SimEnv gpu_config string (e.g. '0,1'); empty uses CPU.",
+    "gpu-config": (
+        "FLARE SimEnv gpu_config string (e.g. '0,1'); empty uses NVFlare's default "
+        "(all visible GPUs, or CPU when none are visible)."
+    ),
     "workspace-root": "FLARE SimEnv workspace root directory.",
     "launch-external-process": "Launch each client training script as an external process.",
     "push-to-hub": "Create a DualState Hub run and push per-round metrics and checkpoints.",
@@ -94,10 +97,6 @@ def _import_nvflare():
 def build_recipe(args: argparse.Namespace, run_config: dict[str, object]):
     FedAvgRecipe, _, ExchangeFormat = _import_nvflare()
     from quickstart_ds_hub_nvflare.persistor import HubPTFileModelPersistor
-
-    if not Path(TRAIN_SCRIPT).is_file():
-        # Exported jobs need a package-relative script path, so run from the example dir.
-        os.chdir(EXAMPLE_DIR)
 
     train_script_args = {
         "--num-partitions": args.num_clients,
@@ -164,20 +163,23 @@ def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
     run_config = {key: getattr(args, key.replace("-", "_")) for key in DEFAULT_CONFIG}
+    export_dir = Path(args.export_dir).expanduser().resolve()
+    workspace_root = Path(args.workspace_root).expanduser().resolve()
 
-    recipe = build_recipe(args, run_config)
-    if args.export:
-        recipe.export(args.export_dir)
-        print(f"Exported NVFlare job to {args.export_dir}")
-        return
+    with chdir(EXAMPLE_DIR):
+        recipe = build_recipe(args, run_config)
+        if args.export:
+            recipe.export(str(export_dir))
+            print(f"Exported NVFlare job to {export_dir}")
+            return
 
-    _, SimEnv, _ = _import_nvflare()
-    env = SimEnv(
-        num_clients=args.num_clients,
-        gpu_config=args.gpu_config or None,
-        workspace_root=args.workspace_root,
-    )
-    run = recipe.execute(env)
+        _, SimEnv, _ = _import_nvflare()
+        env = SimEnv(
+            num_clients=args.num_clients,
+            gpu_config=args.gpu_config or None,
+            workspace_root=str(workspace_root),
+        )
+        run = recipe.execute(env)
     print("Job Status is:", run.get_status())
     print("Result can be found in:", run.get_result())
 

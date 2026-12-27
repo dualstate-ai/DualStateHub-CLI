@@ -879,3 +879,185 @@ def test_nvflare_persistor_skips_hub_when_context_aborted(
     ctx.set_prop(FLContextKey.FATAL_SYSTEM_ERROR, True, private=True, sticky=False)
     persistor.handle_event(EventType.START_RUN, ctx)
     assert called == []
+
+
+def test_nvflare_persistor_panics_when_create_reporting_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("nvflare")
+    pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    persistor_module = _import_example_module("persistor")
+
+    def failing_create_reporting(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("DualState Hub authentication is required")
+
+    monkeypatch.setattr(persistor_module, "create_reporting", failing_create_reporting)
+    monkeypatch.setattr(PTFileModelPersistor, "handle_event", lambda self, event, ctx: None)
+    persistor = persistor_module.HubPTFileModelPersistor(
+        model={"path": "a.b", "args": {}},
+        run_config={"model-name": "ns/model", "dataset-name": "ns/dataset"},
+    )
+    panics: list[tuple[str, Any]] = []
+    monkeypatch.setattr(
+        persistor,
+        "system_panic",
+        lambda reason, fl_ctx: panics.append((reason, fl_ctx)),
+    )
+    ctx = FLContext()
+    persistor.handle_event(EventType.START_RUN, ctx)
+    assert panics == [("DualState Hub authentication is required", ctx)]
+    assert persistor._reporter is None
+    assert persistor._exit_stack is None
+
+
+def test_nvflare_persistor_ignores_rejected_contribution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("nvflare")
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.app_common.abstract.fl_model import FLModel
+    from nvflare.app_common.app_constant import AppConstants
+    from nvflare.app_common.app_event_type import AppEventType
+    from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    persistor_module = _import_example_module("persistor")
+    monkeypatch.setattr(PTFileModelPersistor, "handle_event", lambda self, event, ctx: None)
+    persistor = persistor_module.HubPTFileModelPersistor(
+        model={"path": "a.b", "args": {}},
+        run_config={"model-name": "ns/model", "dataset-name": "ns/dataset"},
+    )
+    shareable = FLModelUtils.to_shareable(
+        FLModel(
+            params={"weight": torch.ones(2)},
+            metrics={"val_loss": 0.5},
+            meta={"client-id": "site-1", "step-metrics": json.dumps([{"step": 1}])},
+            current_round=0,
+        )
+    )
+    ctx = FLContext()
+    ctx.set_prop(AppConstants.CURRENT_ROUND, 0, private=True, sticky=False)
+    ctx.set_prop(AppConstants.TRAINING_RESULT, shareable, private=True, sticky=False)
+    ctx.set_prop(AppConstants.AGGREGATION_ACCEPTED, False, private=True, sticky=False)
+    persistor.handle_event(AppEventType.AFTER_CONTRIBUTION_ACCEPT, ctx)
+    assert persistor._site_records == {}
+
+
+def test_nvflare_partition_id_from_site_name() -> None:
+    pytest.importorskip("nvflare")
+    pytest.importorskip("torch")
+    client = _import_example_module("client")
+    assert client.partition_id_from_site_name("site-1", 2) == 0
+    assert client.partition_id_from_site_name("site-2", 2) == 1
+    for name, partitions in (("site-0", 2), ("site-3", 2), ("worker-a", 2)):
+        with pytest.raises(ValueError, match="site-<n>"):
+            client.partition_id_from_site_name(name, partitions)
+
+
+def test_nvflare_ensure_contiguous_normalizes_params_and_buffers() -> None:
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    pytest.importorskip("datasets")
+    task = _import_example_module("task")
+
+    base = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+
+    class Tiny(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.weight = torch.nn.Parameter(base.t())
+            self.register_buffer("buffer", base.t())
+
+    model = Tiny()
+    assert not model.weight.is_contiguous()
+    assert not model.buffer.is_contiguous()
+    expected_weight = model.weight.detach().clone()
+    expected_buffer = model.buffer.clone()
+
+    task._ensure_contiguous(model)
+
+    assert model.weight.is_contiguous()
+    assert model.buffer.is_contiguous()
+    assert torch.equal(model.weight.detach(), expected_weight)
+    assert torch.equal(model.buffer, expected_buffer)
+    assert all(value.is_contiguous() for value in model.state_dict().values())
+
+
+def test_nvflare_job_module_imports_from_another_directory(tmp_path: Path) -> None:
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    script = (
+        "import importlib.util\n"
+        f"path = {str(NVFLARE_DIR / 'job.py')!r}\n"
+        "spec = importlib.util.spec_from_file_location('nvflare_job', path)\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "print(module.PACKAGE_DIR.name)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + "\n" + result.stderr
+    assert result.stdout.strip() == PACKAGE
+
+
+def test_nvflare_export_from_another_cwd(tmp_path: Path) -> None:
+    pytest.importorskip("nvflare")
+    env = dict(os.environ)
+    env.pop("DS_HUB_TOKEN", None)
+    env["PYTHONPATH"] = str(ROOT / "src")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(NVFLARE_DIR / "job.py"),
+            "--export",
+            "--export-dir",
+            "./rel_job",
+            "--push-to-hub",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + "\n" + result.stderr
+    job_dir = tmp_path / "rel_job" / "quickstart-ds-hub-nvflare"
+    assert job_dir.is_dir()
+    assert not (NVFLARE_DIR / "rel_job").exists()
+
+    custom = job_dir / "app" / "custom" / PACKAGE
+    bundled = sorted(path.name for path in custom.iterdir())
+    assert bundled == [
+        "__init__.py",
+        "client.py",
+        "config.py",
+        "persistor.py",
+        "reporting.py",
+        "task.py",
+    ]
+    assert not list(job_dir.rglob("__pycache__"))
+
+    configs = job_dir / "app" / "config"
+    client_config = json.loads((configs / "config_fed_client.json").read_text(encoding="utf-8"))
+    executor_args = client_config["executors"][0]["executor"]["args"]
+    assert executor_args["task_script_path"] == f"{PACKAGE}/client.py"
+
+    server_config = json.loads((configs / "config_fed_server.json").read_text(encoding="utf-8"))
+    persistor = next(
+        component for component in server_config["components"] if component["id"] == "persistor"
+    )
+    assert persistor["path"] == f"{PACKAGE}.persistor.HubPTFileModelPersistor"
+    assert persistor["args"]["allow_numpy_conversion"] is False
