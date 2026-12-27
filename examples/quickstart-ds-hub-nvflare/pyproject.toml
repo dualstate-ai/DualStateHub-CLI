@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quickstart-ds-hub-nvflare"
+version = "1.0.0"
+description = "Federated Learning with transformers and NVIDIA FLARE, using DualState Hub for models and datasets"
+license = {file = "LICENSE"}
+authors = [
+    { name = "NVIDIA CORPORATION" },
+    { name = "Massimo Roberto Scamarcia" },
+]
+requires-python = ">=3.11"
+dependencies = [
+    "nvflare>=2.9.2,<2.10",
+    "dualstate-hub>=0.4.4",
+    "torch>=2.4.0",
+    "transformers>=4.30.0",
+    "datasets>=3.0.0",
+]
+
+[project.optional-dependencies]
+# CPU-only build: uv sync --extra cpu
+cpu = ["torch>=2.4.0"]
+# CUDA build: uv sync --extra cuda
+cuda = ["torch>=2.4.0"]
+# ROCm build: uv sync --extra rocm
+rocm = [
+    "torch>=2.4.0,<2.15",
+    "triton-rocm",
+    "amdsmi",
+]
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.2/"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu132/"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-rocm", extra = "rocm" },
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cuda", extra = "cuda" },
+]
+triton-rocm = { index = "pytorch-rocm" }
+
+[tool.uv]
+conflicts = [
+    [{ extra = "cpu" }, { extra = "rocm" }],
+    [{ extra = "cpu" }, { extra = "cuda" }],
+    [{ extra = "rocm" }, { extra = "cuda" }],
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["quickstart_ds_hub_nvflare"]
