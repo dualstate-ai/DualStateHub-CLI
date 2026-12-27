@@ -642,6 +642,23 @@ FLARE caveats:
   `load_best_model_at_end=True`, allows one patched trainer per process, and
   rotates files under `save_total_limit`; upload each round before rotation.
 
+For a complete server-side uploader reference, see
+[`examples/quickstart-ds-hub-nvflare`](../examples/quickstart-ds-hub-nvflare/README.md).
+It runs an NVIDIA FLARE 2.9.2 `FedAvgRecipe` simulation with a classic Client API
+loop and a custom `PTFileModelPersistor`, so there is no per-site reporter:
+
+- `--push-to-hub` creates a federated `simulation` run on `START_RUN` with
+  metadata `{"integration": "nvflare", "example": "quickstart-ds-hub-nvflare"}`.
+- The persistor captures accepted client contributions and the aggregated
+  global model on NVFlare events, then in `save_model()` logs the root curve
+  (mean of per-site local steps, with aggregated `val_loss`/`val_accuracy` on
+  the final step) and per-site `nodes/site-<n>/history.csv` curves through
+  `CheckpointReporter`.
+- FLARE round `r` (0-based) maps to hub round and label `round-{r + 1:04d}`;
+  the checkpoint config records `flare_round: r`.
+- Each round stages `model.pt` (aggregated state dict) and `config.json`, and
+  `fail_on_error=True` keeps upload failures visible.
+
 ## Inspect files and revisions
 
 ```python
