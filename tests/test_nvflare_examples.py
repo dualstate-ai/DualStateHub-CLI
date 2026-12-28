@@ -99,7 +99,7 @@ def test_nvflare_example_pyproject_contract() -> None:
     assert project["requires-python"] == ">=3.11"
     dependencies = project["dependencies"]
     assert "nvflare>=2.9.2,<2.10" in dependencies
-    assert "dualstate-hub>=0.4.4" in dependencies
+    assert "dualstate-hub>=0.5.0" in dependencies
     assert "torch>=2.4.0" in dependencies
     assert "transformers>=4.30.0" in dependencies
     assert "datasets>=3.0.0" in dependencies

@@ -719,6 +719,50 @@ with DualStateApi() as api:
     api.revoke_hub_token("<token-id>")
 ```
 
+## Gated repositories and content reporting
+
+Public `model`, `dataset`, and `space` repositories can require terms acceptance
+(`gated="auto"`) or reviewer approval (`gated="manual"`):
+
+```python
+with DualStateApi() as api:
+    # Create or update gating without disturbing other settings:
+    api.create_repo("namespace/gated-model", gated="manual")
+    api.update_repo_settings("namespace/gated-model", gated="auto")
+
+    # Filter catalog listings by gated status:
+    gated_models = api.list_models(gated=True)
+
+    # Requester workflow:
+    api.request_access(
+        "namespace/gated-model",
+        accepted_terms=True,
+        fields={"organization": "Acme Research"},
+    )
+    mine = api.my_access_requests()
+    api.withdraw_access_request("namespace/gated-model")
+
+    # Reviewer workflow (owner, org admin, or instance admin):
+    pending = api.list_access_requests("namespace/gated-model", status="pending")
+    for req in pending:
+        print(req.user.user, req.user.email, req.status)
+    api.accept_access_request("namespace/gated-model", "alice")
+    api.reject_access_request(
+        "namespace/gated-model", "bob", rejection_reason="Incomplete affiliation"
+    )
+    api.cancel_access_request("namespace/gated-model", "bob")
+    api.grant_access("namespace/gated-model", "carol")
+
+    # Report a repository for policy, safety, or compliance review:
+    receipt = api.report_repo(
+        "namespace/problem-model",
+        category="license_violation",
+        description="Redistributes restricted weights without required attribution.",
+        evidence_urls=["https://example.org/license"],
+    )
+    print(receipt["reportId"], receipt["status"])
+```
+
 ## Catch typed exceptions
 
 Every failure maps onto a typed exception under `DualStateHubError`:
@@ -726,6 +770,7 @@ Every failure maps onto a typed exception under `DualStateHubError`:
 ```python
 from dualstate_hub import (
     AuthError,
+    DisabledRepoError,
     DualStateHubError,
     GatedRepoError,
     OfflineError,
@@ -744,7 +789,11 @@ except AuthError:
     # Missing, invalid, or expired credential.
     ...
 except GatedRepoError:
-    # The repository is gated; request access in the web interface.
+    # The repository is gated; request access on the web page or via
+    # api.request_access(...) / ds_hub repo access request.
+    ...
+except DisabledRepoError:
+    # The repository has been disabled due to moderation or takedown.
     ...
 except QuotaExceededError as exc:
     print(exc.resource, exc.period, exc.reset_at)  # plan limits
@@ -761,10 +810,10 @@ except DualStateHubError as exc:
 
 The full hierarchy: `DualStateHubError` (base), then `AuthError`,
 `RepositoryNotFoundError`, `EntryNotFoundError`, `GatedRepoError`,
-`AnonymousDownloadError`, `QuotaExceededError`, `RateLimitError`, `ConflictError`,
-`ValidationError`, `UnsupportedFeatureError`, `OfflineError`,
-`TrainingRunNotFound` (a `RepositoryNotFoundError`), and
-`CheckpointManifestError` (a `ValidationError`).
+`DisabledRepoError`, `AnonymousDownloadError`, `QuotaExceededError`,
+`RateLimitError`, `ConflictError`, `ValidationError`,
+`UnsupportedFeatureError`, `OfflineError`, `TrainingRunNotFound` (a
+`RepositoryNotFoundError`), and `CheckpointManifestError` (a `ValidationError`).
 
 ## Full API surface
 
@@ -773,7 +822,8 @@ The full hierarchy: `DualStateHubError` (base), then `AuthError`,
 | Area | Methods |
 | :-- | :-- |
 | Auth | `whoami` |
-| Repositories | `create_repo` (with `run_id=` for checkpoints), `create_checkpoint_repo`, `delete_repo`, `repo_info`, `repo_metadata`, `update_repo_settings`, `update_repo_card`, `repo_readme` |
+| Repositories | `create_repo` (with `run_id=` for checkpoints, `gated=`/`gated_config=` for gated repos), `create_checkpoint_repo`, `delete_repo`, `repo_info`, `repo_metadata`, `update_repo_settings`, `update_repo_card`, `repo_readme` |
+| Gated access & reports | `request_access`, `withdraw_access_request`, `my_access_requests`, `list_access_requests`, `accept_access_request`, `reject_access_request`, `cancel_access_request`, `grant_access`, `report_repo` |
 | Listing and search | `list_models`, `iter_models`, `list_datasets`, `iter_datasets`, `list_containers`, `iter_containers`, `list_checkpoints`, `iter_checkpoints`, `list_tags`, `search`, `semantic_search` |
 | Files and revisions | `list_repo_tree`, `list_repo_files`, `get_paths_info`, `list_repo_refs`, `create_tag`, `delete_tag`, `create_branch`, `delete_branch` |
 | Transfer | `upload_file`, `upload_folder`, `delete_file`, `ds_hub_download`, `snapshot_download` |

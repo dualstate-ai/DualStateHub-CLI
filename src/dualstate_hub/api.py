@@ -12,7 +12,8 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, Literal, cast
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from tqdm import tqdm
@@ -52,6 +53,7 @@ from dualstate_hub.errors import (
 )
 from dualstate_hub.http import HttpClient, _backoff_delay, _is_transient_error
 from dualstate_hub.models import (
+    AccessRequest,
     CheckpointUpload,
     RepoFile,
     RepoInfo,
@@ -70,9 +72,26 @@ from dualstate_hub.oci import (
 _REPO_TYPE_PLURAL = {
     "model": "models",
     "dataset": "datasets",
+    "space": "spaces",
     "container": "containers",
     "checkpoint": "checkpoints",
 }
+
+_GATED_PLURAL_TYPES = frozenset({"models", "datasets", "spaces"})
+_ACCESS_REQUEST_STATUSES = frozenset({"pending", "accepted", "rejected"})
+_MAX_RESOLVE_REDIRECTS = 5
+
+REPORT_CATEGORIES = (
+    "cbrn",
+    "copyright",
+    "illegal_content",
+    "malware",
+    "privacy_pii",
+    "harassment_csam",
+    "license_violation",
+    "authority_order",
+    "other",
+)
 
 
 def _plural_type(repo_type: str) -> str:
@@ -81,6 +100,33 @@ def _plural_type(repo_type: str) -> str:
     if repo_type in _REPO_TYPE_PLURAL.values():
         return repo_type
     raise ValueError(f"Unsupported repo_type: {repo_type}")
+
+
+def _gated_plural_type(repo_type: str) -> str:
+    plural = _plural_type(repo_type)
+    if plural not in _GATED_PLURAL_TYPES:
+        raise ValueError(
+            f"Gated access endpoints only support model, dataset, or space repos, got: {repo_type}"
+        )
+    return plural
+
+
+def _validate_gated_mode(gated: object) -> Literal[False, "auto", "manual"]:
+    if gated is False:
+        return False
+    if gated == "auto":
+        return "auto"
+    if gated == "manual":
+        return "manual"
+    raise ValueError("gated must be False, 'auto', or 'manual'")
+
+
+def _url_origin(url: str) -> tuple[str, str, int]:
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else 0)
+    return scheme, host, port
 
 
 def _split_repo_id(repo_id: str) -> tuple[str | None, str]:
@@ -210,8 +256,10 @@ class DualStateApi:
         private: bool | None = None,
         exist_ok: bool = False,
         run_id: str | None = None,
+        gated: Literal[False, "auto", "manual"] | None = None,
+        gated_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Create a model, dataset, container, or checkpoint repository."""
+        """Create a model, dataset, space, container, or checkpoint repository."""
         if run_id is not None and repo_type != "checkpoint":
             raise ValueError("run_id is only valid for checkpoint repositories")
         organization, name = _split_repo_id(repo_id)
@@ -226,6 +274,10 @@ class DualStateApi:
             payload["private"] = private
         if run_id is not None:
             payload["run_id"] = run_id
+        if gated is not None:
+            payload["gated"] = _validate_gated_mode(gated)
+        if gated_config is not None:
+            payload["gatedConfig"] = gated_config
         resp = self.http.request(
             "POST",
             f"{self.config.endpoint}/api/repos/create",
@@ -308,14 +360,25 @@ class DualStateApi:
         repo_type: str = "model",
         private: bool | None = None,
         allow_anonymous_download: bool | None = None,
+        gated: Literal[False, "auto", "manual"] | None = None,
+        gated_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Update repository visibility and anonymous-download settings."""
+        """Update repository visibility, gating, and anonymous-download settings."""
         plural = _plural_type(repo_type)
-        payload: dict[str, Any] = {"gated": False, "xetEnabled": False}
+        payload: dict[str, Any] = {}
         if private is not None:
             payload["private"] = private
         if allow_anonymous_download is not None:
             payload["allowAnonymousDownload"] = allow_anonymous_download
+        if gated is not None:
+            payload["gated"] = _validate_gated_mode(gated)
+        if gated_config is not None:
+            payload["gatedConfig"] = gated_config
+        if not payload:
+            raise ValueError(
+                "At least one setting (private, allow_anonymous_download, gated, or "
+                "gated_config) must be provided."
+            )
         resp = self.http.request(
             "PUT",
             f"{self.config.endpoint}/api/{plural}/{repo_id}/settings",
@@ -355,6 +418,184 @@ class DualStateApi:
         return resp.text
 
     # ------------------------------------------------------------------
+    # Gated access requests & content reporting
+    # ------------------------------------------------------------------
+    def request_access(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+        accepted_terms: bool = True,
+        fields: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Submit an access request for a gated repository."""
+        plural = _gated_plural_type(repo_type)
+        payload: dict[str, Any] = {"acceptedTerms": accepted_terms}
+        if fields is not None:
+            payload["fields"] = fields
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/user-access-request",
+            json=payload,
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def withdraw_access_request(
+        self,
+        repo_id: str,
+        *,
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Withdraw the caller's pending access request for a gated repository."""
+        plural = _gated_plural_type(repo_type)
+        resp = self.http.request(
+            "DELETE",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/user-access-request",
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def my_access_requests(self) -> list[dict[str, Any]]:
+        """List the authenticated user's own gated access requests."""
+        resp = self.http.request(
+            "GET",
+            f"{self.config.endpoint}/api/users/me/access-requests",
+        )
+        return cast(list[dict[str, Any]], resp.json())
+
+    def list_access_requests(
+        self,
+        repo_id: str,
+        *,
+        status: str = "pending",
+        repo_type: str = "model",
+        limit: int = 50,
+        offset: int = 0,
+        q: str | None = None,
+    ) -> list[AccessRequest]:
+        """List gated access requests for a repository (requires governance role)."""
+        if status not in _ACCESS_REQUEST_STATUSES:
+            raise ValueError("status must be 'pending', 'accepted', or 'rejected'")
+        plural = _gated_plural_type(repo_type)
+        params: dict[str, Any] = {"limit": min(limit, 500), "offset": offset}
+        if q:
+            params["q"] = q
+        resp = self.http.request(
+            "GET",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/user-access-request/{status}",
+            params=params,
+        )
+        return [AccessRequest.model_validate(item) for item in resp.json()]
+
+    def accept_access_request(
+        self,
+        repo_id: str,
+        user: str,
+        *,
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Accept a user's access request for a gated repository."""
+        plural = _gated_plural_type(repo_type)
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/user-access-request/handle",
+            json={"user": user, "status": "accepted"},
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def reject_access_request(
+        self,
+        repo_id: str,
+        user: str,
+        *,
+        repo_type: str = "model",
+        rejection_reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Reject a user's access request for a gated repository."""
+        plural = _gated_plural_type(repo_type)
+        payload: dict[str, Any] = {"user": user, "status": "rejected"}
+        if rejection_reason is not None:
+            payload["rejectionReason"] = rejection_reason
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/user-access-request/handle",
+            json=payload,
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def cancel_access_request(
+        self,
+        repo_id: str,
+        user: str,
+        *,
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Reset a user's accepted/rejected access request back to pending."""
+        plural = _gated_plural_type(repo_type)
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/user-access-request/handle",
+            json={"user": user, "status": "pending"},
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def grant_access(
+        self,
+        repo_id: str,
+        user: str,
+        *,
+        repo_type: str = "model",
+    ) -> dict[str, Any]:
+        """Directly grant a user access to a gated repository."""
+        plural = _gated_plural_type(repo_type)
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/user-access-request/grant",
+            json={"user": user},
+        )
+        return cast(dict[str, Any], resp.json())
+
+    def report_repo(
+        self,
+        repo_id: str,
+        *,
+        category: str,
+        description: str,
+        repo_type: str = "model",
+        reporter_type: str | None = None,
+        reporter_name: str | None = None,
+        reporter_email: str | None = None,
+        reporter_organization: str | None = None,
+        evidence_urls: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Submit a content or compliance report for a repository."""
+        if category not in REPORT_CATEGORIES:
+            raise ValueError(
+                f"Unsupported report category {category!r}; expected one of: "
+                f"{', '.join(REPORT_CATEGORIES)}"
+            )
+        plural = _plural_type(repo_type)
+        payload: dict[str, Any] = {
+            "category": category,
+            "description": description,
+        }
+        if reporter_type is not None:
+            payload["reporterType"] = reporter_type
+        if reporter_name is not None:
+            payload["reporterName"] = reporter_name
+        if reporter_email is not None:
+            payload["reporterEmail"] = reporter_email
+        if reporter_organization is not None:
+            payload["reporterOrganization"] = reporter_organization
+        if evidence_urls is not None:
+            payload["evidenceUrls"] = list(evidence_urls)
+        resp = self.http.request(
+            "POST",
+            f"{self.config.endpoint}/api/{plural}/{repo_id}/report",
+            json=payload,
+        )
+        return cast(dict[str, Any], resp.json())
+
+    # ------------------------------------------------------------------
     # Listing and search
     # ------------------------------------------------------------------
     def _list_repos_page(
@@ -364,6 +605,7 @@ class DualStateApi:
         search: str | None = None,
         author: str | None = None,
         filter: list[str] | str | None = None,
+        gated: bool | None = None,
         sort: str | None = None,
         direction: int | str | None = None,
         offset: int = 0,
@@ -375,6 +617,8 @@ class DualStateApi:
             params.append(("search", search))
         if author:
             params.append(("author", author))
+        if gated is not None:
+            params.append(("gated", "true" if gated else "false"))
         if sort:
             params.append(("sort", sort))
         if direction is not None:
@@ -401,6 +645,7 @@ class DualStateApi:
         search: str | None = None,
         author: str | None = None,
         filter: list[str] | str | None = None,
+        gated: bool | None = None,
         sort: str | None = None,
         direction: int | str | None = None,
         offset: int = 0,
@@ -415,6 +660,7 @@ class DualStateApi:
                 search=search,
                 author=author,
                 filter=filter,
+                gated=gated,
                 sort=sort,
                 direction=direction,
                 offset=current_offset,
@@ -433,6 +679,7 @@ class DualStateApi:
         search: str | None = None,
         author: str | None = None,
         filter: list[str] | str | None = None,
+        gated: bool | None = None,
         sort: str | None = None,
         direction: int | str | None = None,
         offset: int = 0,
@@ -447,6 +694,7 @@ class DualStateApi:
                     search=search,
                     author=author,
                     filter=filter,
+                    gated=gated,
                     sort=sort,
                     direction=direction,
                     offset=offset,
@@ -458,6 +706,7 @@ class DualStateApi:
             search=search,
             author=author,
             filter=filter,
+            gated=gated,
             sort=sort,
             direction=direction,
             offset=offset,
@@ -471,6 +720,7 @@ class DualStateApi:
         search: str | None = None,
         author: str | None = None,
         filter: list[str] | str | None = None,
+        gated: bool | None = None,
         sort: str | None = None,
         direction: int | str | None = None,
         offset: int = 0,
@@ -482,6 +732,7 @@ class DualStateApi:
             search=search,
             author=author,
             filter=filter,
+            gated=gated,
             sort=sort,
             direction=direction,
             offset=offset,
@@ -494,6 +745,7 @@ class DualStateApi:
         search: str | None = None,
         author: str | None = None,
         filter: list[str] | str | None = None,
+        gated: bool | None = None,
         sort: str | None = None,
         direction: int | str | None = None,
         offset: int = 0,
@@ -508,6 +760,7 @@ class DualStateApi:
                     search=search,
                     author=author,
                     filter=filter,
+                    gated=gated,
                     sort=sort,
                     direction=direction,
                     offset=offset,
@@ -519,6 +772,7 @@ class DualStateApi:
             search=search,
             author=author,
             filter=filter,
+            gated=gated,
             sort=sort,
             direction=direction,
             offset=offset,
@@ -532,6 +786,7 @@ class DualStateApi:
         search: str | None = None,
         author: str | None = None,
         filter: list[str] | str | None = None,
+        gated: bool | None = None,
         sort: str | None = None,
         direction: int | str | None = None,
         offset: int = 0,
@@ -543,6 +798,7 @@ class DualStateApi:
             search=search,
             author=author,
             filter=filter,
+            gated=gated,
             sort=sort,
             direction=direction,
             offset=offset,
@@ -1191,30 +1447,42 @@ class DualStateApi:
         show_progress: bool | None = None,
         force_download: bool = False,
     ) -> str:
-        """Download a resolve endpoint stream, resuming partials, returning sha256:{hex}."""
+        """Download a resolve endpoint stream, preserving auth on same-origin hops only."""
         tmp_path = dest_path.with_name(dest_path.name + ".incomplete")
+        initial_origin = _url_origin(resolve_url)
         with locked(dest_path):
             if force_download:
                 tmp_path.unlink(missing_ok=True)
             offset = tmp_path.stat().st_size if tmp_path.exists() else 0
             range_resets = 0
             stream_retries = 0
+            redirects = 0
+            current_url = resolve_url
+            allow_auth = True
             while True:
                 headers = {"Range": f"bytes={offset}-"} if offset > 0 else None
-                redirect_url: str | None = None
                 try:
                     with self.http.stream(
                         "GET",
-                        resolve_url,
+                        current_url,
                         headers=headers,
+                        include_auth=allow_auth,
                         follow_redirects=False,
                     ) as resp:
                         if resp.status_code in (301, 302, 303, 307, 308):
                             target = resp.headers.get("location")
                             if not target:
                                 raise DualStateHubError("Resolve redirect missing Location header.")
-                            redirect_url = target
-                        elif resp.status_code == 416:
+                            if redirects >= _MAX_RESOLVE_REDIRECTS:
+                                raise DualStateHubError(
+                                    "Too many redirects while resolving download URL."
+                                )
+                            next_url = urljoin(current_url, target)
+                            allow_auth = allow_auth and (_url_origin(next_url) == initial_origin)
+                            current_url = next_url
+                            redirects += 1
+                            continue
+                        if resp.status_code == 416:
                             if (
                                 expected_size is not None
                                 and offset == expected_size
@@ -1229,7 +1497,7 @@ class DualStateApi:
                             tmp_path.unlink(missing_ok=True)
                             offset = 0
                             continue
-                        elif resp.status_code in (200, 206):
+                        if resp.status_code in (200, 206):
                             self._write_resolve_response(
                                 resp,
                                 tmp_path,
@@ -1239,9 +1507,8 @@ class DualStateApi:
                                 desc=dest_path.name,
                             )
                             break
-                        else:
-                            resp.read()
-                            raise_for_status(resp)
+                        resp.read()
+                        raise_for_status(resp)
                 except httpx.TransportError as exc:
                     if stream_retries >= self.http.max_retries or not _is_transient_error(exc):
                         raise
@@ -1249,17 +1516,6 @@ class DualStateApi:
                     offset = tmp_path.stat().st_size if tmp_path.exists() else 0
                     time.sleep(_backoff_delay(stream_retries, None))
                     continue
-
-                if redirect_url is not None:
-                    self._stream_resolve_to_file(
-                        redirect_url,
-                        dest_path,
-                        tmp_path,
-                        offset,
-                        expected_size=expected_size,
-                        show_progress=show_progress,
-                    )
-                    break
 
             digest, size = sha256_file(tmp_path)
             if expected_size is not None and size != expected_size:
@@ -1311,60 +1567,6 @@ class DualStateApi:
             for chunk in resp.iter_bytes():
                 fh.write(chunk)
                 pbar.update(len(chunk))
-
-    def _stream_resolve_to_file(
-        self,
-        url: str,
-        dest_path: Path,
-        tmp_path: Path,
-        offset: int,
-        *,
-        expected_size: int | None,
-        show_progress: bool | None,
-    ) -> None:
-        """Stream a resolved redirect URL to tmp_path, resuming on 416 or mid-stream drops."""
-        range_resets = 0
-        stream_retries = 0
-        while True:
-            headers = {"Range": f"bytes={offset}-"} if offset > 0 else None
-            try:
-                with self.http.stream("GET", url, headers=headers, include_auth=False) as resp:
-                    if resp.status_code == 416:
-                        if (
-                            expected_size is not None
-                            and offset == expected_size
-                            and tmp_path.exists()
-                        ):
-                            return
-                        if range_resets >= 2:
-                            raise DualStateHubError(
-                                f"Server repeatedly returned HTTP 416 for {dest_path.name}."
-                            )
-                        range_resets += 1
-                        tmp_path.unlink(missing_ok=True)
-                        offset = 0
-                        continue
-
-                    if resp.status_code not in (200, 206):
-                        resp.read()
-                        raise_for_status(resp)
-
-                    self._write_resolve_response(
-                        resp,
-                        tmp_path,
-                        offset,
-                        expected_size=expected_size,
-                        show_progress=show_progress,
-                        desc=dest_path.name,
-                    )
-                    return
-            except httpx.TransportError as exc:
-                if stream_retries >= self.http.max_retries or not _is_transient_error(exc):
-                    raise
-                stream_retries += 1
-                offset = tmp_path.stat().st_size if tmp_path.exists() else 0
-                time.sleep(_backoff_delay(stream_retries, None))
-                continue
 
     def snapshot_download(
         self,

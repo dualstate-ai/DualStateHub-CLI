@@ -50,6 +50,12 @@ class RepoInfo(BaseModel):
     private: bool = False
     allowAnonymousDownload: bool | None = None
     gated: bool | str = False
+    gatedConfig: dict[str, Any] | None = None
+    accessRequests: dict[str, int] | None = None
+    accessRequestCount: int = 0
+    gatedAccess: dict[str, Any] | None = None
+    namespaceClaimed: bool | None = None
+    disabled: bool = False
     sourceHandle: str | None = None
     contentMode: str | None = None
     importState: str | None = None
@@ -63,6 +69,31 @@ class RepoInfo(BaseModel):
     lastModified: str | None = None
     siblings: list[SiblingFile] = Field(default_factory=list)
     checkpoint: dict[str, Any] | None = None
+
+
+class AccessRequestUser(BaseModel):
+    """Requester identity embedded in a gated access request record."""
+
+    model_config = ConfigDict(extra="allow")
+
+    user: str
+    fullname: str | None = None
+    email: str | None = None
+
+
+class AccessRequest(BaseModel):
+    """Gated repository access request returned by governance endpoints."""
+
+    model_config = ConfigDict(extra="allow")
+
+    user: AccessRequestUser
+    status: str
+    timestamp: str | None = None
+    fields: dict[str, Any] | None = None
+    decidedBy: str | None = None
+    decidedAt: str | None = None
+    decisionSource: str | None = None
+    rejectionReason: str | None = None
 
 
 class RefItem(BaseModel):

@@ -2,6 +2,52 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.5.0
+
+### Fixes
+
+- Fixed `update_repo_settings()` silently ungating repositories by removing the
+  hardcoded `{"gated": False, "xetEnabled": False}` payload. `"gated"` and
+  `"gatedConfig"` are now only sent when explicitly passed, `gated=True` is
+  rejected with `ValueError`, and empty updates fail fast.
+- Mapped `X-Error-Code: GatedRepo` on both HTTP `401` and `403` to
+  `GatedRepoError` (preferring `X-Error-Message`), added `DisabledRepoError`
+  for `X-Error-Code: DisabledRepo` / `Access to this resource is disabled.`,
+  and fixed `extract_error_message()` to extract `disabledReason`/`message`
+  from dict `detail` payloads instead of formatting raw Python dicts.
+- Fixed single-file LFS downloads in `ds_hub_download()` across multi-hop
+  redirects (`302` same-origin `/objects/{oid}` → `307` cross-origin R2
+  presigned URL): `Authorization` is now preserved on same-origin hops and
+  stripped on cross-origin hops while preserving `Range` resume and `416`
+  recovery.
+
+### Gated repositories & content reporting
+
+- Added `DisabledRepoError`, `AccessRequest`, and `AccessRequestUser` to the
+  public SDK exports, and extended `RepoInfo` with `gatedConfig`,
+  `accessRequests`, `accessRequestCount`, `gatedAccess`, `namespaceClaimed`,
+  and `disabled`.
+- Added `gated` and `gated_config` parameters to `create_repo()` and
+  `update_repo_settings()`, and `gated: bool | None` filtering to
+  `list_models()`, `iter_models()`, `list_datasets()`, and `iter_datasets()`.
+- Added gated access-request and content-reporting SDK methods on
+  `DualStateApi`: `request_access()`, `withdraw_access_request()`,
+  `my_access_requests()`, `list_access_requests()`, `accept_access_request()`,
+  `reject_access_request()`, `cancel_access_request()`, `grant_access()`, and
+  `report_repo()`.
+- Added CLI parity: `--gated` on `ds_hub repo create` and
+  `ds_hub repo settings`, gated metadata output in `ds_hub repo info`,
+  `--gated/--no-gated` on `ds_hub search models` and `datasets`, the
+  `ds_hub repo access` command group (`request`, `withdraw`, `mine`, `list`,
+  `accept`, `reject`, `cancel`, `grant`), `ds_hub repo report`, and CLI hints
+  for `DisabledRepoError` and `GatedRepoError`.
+
+### Examples
+
+- Updated the Flower (`quickstart-ds-hub`, `flowertune-llm-ds-hub`) and NVIDIA
+  FLARE (`quickstart-ds-hub-nvflare`) example apps to require
+  `dualstate-hub>=0.5.0`.
+
 ## 0.4.5
 
 ### Examples
