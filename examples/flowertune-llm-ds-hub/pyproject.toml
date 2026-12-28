@@ -68,7 +68,7 @@ conflicts = [
 packages = ["flowertune_llm_ds_hub"]
 
 [tool.flwr.app]
-publisher = "dualstate-ai"
+publisher = "dualstatehub"
 fab-format-version = 1
 flwr-version-target = "1.47.0"
 
