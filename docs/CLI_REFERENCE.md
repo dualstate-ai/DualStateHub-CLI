@@ -70,6 +70,7 @@ Create a repository.
 | Flag | Meaning |
 | :-- | :-- |
 | `--private` | Create a private repository. |
+| `--gated MODE` | Enable gated access on creation: `manual` or `auto` (public `model`, `dataset`, or `space` repos only). |
 | `--org ORG` | Organization namespace, when `REPO_ID` does not carry one. |
 | `--exists-ok`, `--exist-ok` | Succeed if the repository already exists instead of failing. Matches `api.create_repo(..., exist_ok=True)`. |
 
@@ -79,7 +80,8 @@ Delete a repository. Asks for confirmation unless `--yes` or `-y` is passed.
 
 ### `ds_hub repo info REPO_ID`
 
-Show repository metadata.
+Show repository metadata. When a repository is gated, human output also prints
+`gated`, `access_requests`, and `access_status`.
 
 | Flag | Meaning |
 | :-- | :-- |
@@ -123,13 +125,43 @@ Create a branch.
 
 ### `ds_hub repo settings REPO_ID`
 
-Update visibility and anonymous-download settings.
+Update visibility, gating, and anonymous-download settings. At least one flag is
+required; omitted settings are left untouched on the server.
 
 | Flag | Meaning |
 | :-- | :-- |
 | `--private` / `--no-private` | Set repository visibility. |
 | `--allow-anonymous` / `--no-allow-anonymous` | Allow or forbid anonymous downloads. |
+| `--gated MODE` | Set gating mode: `off`, `manual`, or `auto`. |
 | `--json` | Updated settings payload. |
+
+### `ds_hub repo access`
+
+Manage gated repository access requests (supported for `model`, `dataset`, and
+`space` repositories).
+
+| Command | Meaning |
+| :-- | :-- |
+| `ds_hub repo access request REPO_ID [--repo-type TYPE] [--field KEY=VALUE]... [--accept-terms/--no-accept-terms] [--json]` | Submit an access request for a gated repository. |
+| `ds_hub repo access withdraw REPO_ID [--repo-type TYPE] [--json]` | Withdraw your own pending access request. |
+| `ds_hub repo access mine [--json]` | List your own gated access requests across all repositories. |
+| `ds_hub repo access list REPO_ID [--status pending\|accepted\|rejected] [--repo-type TYPE] [--limit N] [--offset N] [--query TEXT] [--json]` | List access requests for a repository (requires owner or org admin role). |
+| `ds_hub repo access accept REPO_ID USER [--repo-type TYPE] [--json]` | Accept a user's access request. |
+| `ds_hub repo access reject REPO_ID USER [--reason TEXT] [--repo-type TYPE] [--json]` | Reject a user's access request with an optional reason (up to 200 characters). |
+| `ds_hub repo access cancel REPO_ID USER [--repo-type TYPE] [--json]` | Reset a user's accepted or rejected request back to `pending`. |
+| `ds_hub repo access grant REPO_ID USER [--repo-type TYPE] [--json]` | Directly grant a user access to a gated repository. |
+
+### `ds_hub repo report REPO_ID`
+
+Report a repository for policy, safety, or compliance review.
+
+| Flag | Meaning |
+| :-- | :-- |
+| `--category CAT` | Report category (`cbrn`, `copyright`, `illegal_content`, `malware`, `privacy_pii`, `harassment_csam`, `license_violation`, `authority_order`, `other`). |
+| `--description TEXT` | Detailed explanation of the issue (at least 10 characters). |
+| `--repo-type TYPE` | Repository type (default `model`). |
+| `--evidence URL` | Supporting evidence URL (repeatable). |
+| `--json` | Full report receipt payload (`reportId`, `status`, `submittedAt`). |
 
 ### `ds_hub repo delete-tag REPO_ID TAG`
 
@@ -207,8 +239,9 @@ Search models, datasets, and containers on DualState Hub.
 | Flag | Meaning |
 | :-- | :-- |
 | `--filter tag:value` | Tag filter (repeatable). |
+| `--gated` / `--no-gated` | Filter by gated repository status. Cannot be combined with `--semantic`. |
 | `--limit N` | Maximum results (default 20). |
-| `--semantic` | Rank results by meaning across repository cards and READMEs instead of keywords. Requires a query; cannot be combined with `--filter`. |
+| `--semantic` | Rank results by meaning across repository cards and READMEs instead of keywords. Requires a query; cannot be combined with `--filter` or `--gated/--no-gated`. |
 | `--json` | Full result payloads. |
 
 ### `ds_hub search containers [QUERY]`

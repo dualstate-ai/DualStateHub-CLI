@@ -12,6 +12,7 @@ from dualstate_hub.errors import (
     AuthError,
     CheckpointManifestError,
     ConflictError,
+    DisabledRepoError,
     DualStateHubError,
     EntryNotFoundError,
     GatedRepoError,
@@ -24,6 +25,8 @@ from dualstate_hub.errors import (
     ValidationError,
 )
 from dualstate_hub.models import (
+    AccessRequest,
+    AccessRequestUser,
     CachedRepoInfo,
     CachedRevisionInfo,
     CacheScanResult,
@@ -45,6 +48,8 @@ from dualstate_hub.models import (
 )
 
 __all__ = [
+    "AccessRequest",
+    "AccessRequestUser",
     "AnonymousDownloadError",
     "AuthError",
     "CacheScanResult",
@@ -54,6 +59,7 @@ __all__ = [
     "CheckpointManifestError",
     "CheckpointUpload",
     "ConflictError",
+    "DisabledRepoError",
     "DualStateApi",
     "DualStateHubError",
     "EntryNotFoundError",

@@ -14,7 +14,7 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "nvflare>=2.9.2,<2.10",
-    "dualstate-hub>=0.4.4",
+    "dualstate-hub>=0.5.0",
     "torch>=2.4.0",
     "transformers>=4.30.0",
     "datasets>=3.0.0",

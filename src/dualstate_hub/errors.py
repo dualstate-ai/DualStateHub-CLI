@@ -41,6 +41,10 @@ class GatedRepoError(DualStateHubError):
     """Raised when access to a gated repository is denied."""
 
 
+class DisabledRepoError(DualStateHubError):
+    """Raised when access to a repository is disabled due to moderation or takedown."""
+
+
 class AnonymousDownloadError(DualStateHubError):
     """Raised when anonymous download is not permitted for a repository."""
 
@@ -105,19 +109,28 @@ class OfflineError(DualStateHubError):
 
 def extract_error_message(response: httpx.Response) -> str:
     """Extract a human-readable message from registry or OCI error JSON envelopes."""
+    header_msg = (response.headers.get("x-error-message") or "").strip()
     try:
         payload: Any = response.json()
     except Exception:
         text = response.text.strip()
-        return text or f"HTTP {response.status_code}"
+        return text or header_msg or f"HTTP {response.status_code}"
 
     if isinstance(payload, dict):
         if "error" in payload and payload["error"]:
             return str(payload["error"])
         if "detail" in payload and payload["detail"]:
-            return str(payload["detail"])
+            detail = payload["detail"]
+            if isinstance(detail, dict):
+                extracted = detail.get("disabledReason") or detail.get("message") or header_msg
+                if extracted:
+                    return str(extracted)
+            else:
+                return str(detail)
         if "message" in payload and payload["message"]:
             return str(payload["message"])
+        if "disabledReason" in payload and payload["disabledReason"]:
+            return str(payload["disabledReason"])
         errors = payload.get("errors")
         if isinstance(errors, list) and errors:
             parts: list[str] = []
@@ -135,6 +148,8 @@ def extract_error_message(response: httpx.Response) -> str:
                     parts.append(str(err))
             if parts:
                 return "; ".join(parts)
+    if header_msg:
+        return header_msg
     return f"HTTP {response.status_code}"
 
 
@@ -172,6 +187,18 @@ def raise_for_status(response: httpx.Response) -> None:
     status = response.status_code
     message = extract_error_message(response)
     headers = response.headers
+    error_code = (headers.get("x-error-code") or "").strip()
+    error_message = (headers.get("x-error-message") or "").strip() or None
+
+    if status in (401, 403):
+        if error_code == "GatedRepo":
+            raise GatedRepoError(error_message or message, status_code=status, response=response)
+        if error_code == "DisabledRepo" or error_message == "Access to this resource is disabled.":
+            raise DisabledRepoError(
+                message or error_message or f"HTTP {status}",
+                status_code=status,
+                response=response,
+            )
 
     if status == 401:
         raise AuthError(message, status_code=status, response=response)

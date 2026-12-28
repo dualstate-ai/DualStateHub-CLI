@@ -7,12 +7,12 @@ import json
 import platform
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import typer
 
 from dualstate_hub import __version__
-from dualstate_hub.api import DualStateApi
+from dualstate_hub.api import REPORT_CATEGORIES, DualStateApi
 from dualstate_hub.api import login as sdk_login
 from dualstate_hub.api import logout as sdk_logout
 from dualstate_hub.cache import delete_cache, get_hub_cache_dir, scan_cache
@@ -21,6 +21,7 @@ from dualstate_hub.config import load_config
 from dualstate_hub.errors import (
     AnonymousDownloadError,
     AuthError,
+    DisabledRepoError,
     DualStateHubError,
     GatedRepoError,
     OfflineError,
@@ -31,6 +32,7 @@ from dualstate_hub.errors import (
 
 REPO_TYPE_CHOICE = ("model", "dataset", "container", "checkpoint")
 _REPO_TYPE_HELP = f"Repository type: {', '.join(REPO_TYPE_CHOICE)}."
+_GATED_REPO_TYPE_HELP = "Repository type: model, dataset, space."
 
 app = typer.Typer(
     name="ds_hub",
@@ -39,6 +41,7 @@ app = typer.Typer(
 )
 auth_app = typer.Typer(help="Manage hub token authentication.", no_args_is_help=True)
 repo_app = typer.Typer(help="Manage repositories, files, tags, and branches.", no_args_is_help=True)
+access_app = typer.Typer(help="Manage gated repository access requests.", no_args_is_help=True)
 search_app = typer.Typer(
     help="Search models, datasets, and containers on DualState Hub.", no_args_is_help=True
 )
@@ -53,6 +56,7 @@ checkpoint_app = typer.Typer(
 
 app.add_typer(auth_app, name="auth")
 app.add_typer(repo_app, name="repo")
+repo_app.add_typer(access_app, name="access")
 app.add_typer(search_app, name="search")
 app.add_typer(cache_app, name="cache")
 app.add_typer(orgs_app, name="orgs")
@@ -137,10 +141,15 @@ def _handle_error(exc: Exception) -> None:
             " container, or checkpoint), and that your token can see private repositories.",
             err=True,
         )
+    elif isinstance(exc, DisabledRepoError):
+        typer.echo(
+            "Hint: this repository has been disabled. Contact security@dualstate.ai to appeal.",
+            err=True,
+        )
     elif isinstance(exc, GatedRepoError):
         typer.echo(
             "Hint: this repository is gated. Request access on its page in the DualState Hub"
-            " web interface, then try again.",
+            " web interface or run 'ds_hub repo access request <repo_id>', then try again.",
             err=True,
         )
     elif isinstance(exc, RateLimitError):
@@ -240,6 +249,9 @@ def repo_create(
     repo_id: str = typer.Argument(..., help="Repository ID (namespace/name or name)."),
     repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
     private: bool = typer.Option(False, "--private", help="Create a private repository."),
+    gated: str | None = typer.Option(
+        None, "--gated", help="Enable gated access on creation: manual or auto."
+    ),
     org: str | None = typer.Option(None, "--org", help="Organization namespace if not in repo_id."),
     exists_ok: bool = typer.Option(
         False,
@@ -249,6 +261,15 @@ def repo_create(
     ),
 ) -> None:
     """Create a repository on DualState Hub."""
+    gated_value: Literal[False, "auto", "manual"] | None = None
+    if gated is not None:
+        normalized = gated.strip().lower()
+        if normalized == "manual":
+            gated_value = "manual"
+        elif normalized == "auto":
+            gated_value = "auto"
+        else:
+            raise typer.BadParameter("--gated must be 'manual' or 'auto'.")
     full_id = f"{org}/{repo_id}" if org and "/" not in repo_id else repo_id
     try:
         with _api() as api:
@@ -257,9 +278,10 @@ def repo_create(
                 repo_type=repo_type,
                 private=private,
                 exist_ok=exists_ok,
+                gated=gated_value,
             )
         typer.echo(res.get("url") or res.get("id") or full_id)
-    except DualStateHubError as exc:
+    except (DualStateHubError, ValueError) as exc:
         _handle_error(exc)
 
 
@@ -297,6 +319,14 @@ def repo_info(
         typer.echo(f"sha: {info.sha or ''}")
         typer.echo(f"private: {info.private}")
         typer.echo(f"downloads: {info.downloads}")
+        if info.gated:
+            typer.echo(f"gated: {info.gated}")
+            if isinstance(info.accessRequests, dict):
+                total = info.accessRequests.get("total", 0)
+                pending = info.accessRequests.get("pending", 0)
+                typer.echo(f"access_requests: {total} (pending: {pending})")
+            if isinstance(info.gatedAccess, dict) and info.gatedAccess.get("status"):
+                typer.echo(f"access_status: {info.gatedAccess['status']}")
         if info.tags:
             typer.echo(f"tags: {', '.join(info.tags)}")
     except DualStateHubError as exc:
@@ -395,9 +425,28 @@ def repo_settings(
     allow_anonymous: bool | None = typer.Option(
         None, "--allow-anonymous/--no-allow-anonymous", help="Allow anonymous downloads."
     ),
+    gated: str | None = typer.Option(
+        None, "--gated", help="Set gating mode: off, manual, or auto."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:
-    """Update repository visibility and anonymous-download settings."""
+    """Update repository visibility, gating, and anonymous-download settings."""
+    gated_value: Literal[False, "auto", "manual"] | None = None
+    if gated is not None:
+        normalized = gated.strip().lower()
+        if normalized == "off":
+            gated_value = False
+        elif normalized == "manual":
+            gated_value = "manual"
+        elif normalized == "auto":
+            gated_value = "auto"
+        else:
+            raise typer.BadParameter("--gated must be 'off', 'manual', or 'auto'.")
+    if private is None and allow_anonymous is None and gated_value is None:
+        raise typer.BadParameter(
+            "Specify at least one setting (--private/--no-private, "
+            "--allow-anonymous/--no-allow-anonymous, or --gated)."
+        )
     try:
         with _api() as api:
             res = api.update_repo_settings(
@@ -405,12 +454,268 @@ def repo_settings(
                 repo_type=repo_type,
                 private=private,
                 allow_anonymous_download=allow_anonymous,
+                gated=gated_value,
             )
         if json_output:
             _emit_json(res)
             return
         typer.echo(f"Updated settings for {repo_id}.")
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+def _parse_key_value_fields(items: list[str] | None) -> dict[str, str] | None:
+    """Parse repeated ``key=value`` options for gated access request fields."""
+    if not items:
+        return None
+    fields: dict[str, str] = {}
+    for item in items:
+        if "=" not in item:
+            raise typer.BadParameter(f"--field expects key=value, got {item!r}")
+        key, value = item.split("=", 1)
+        key = key.strip()
+        if not key:
+            raise typer.BadParameter(f"--field expects a non-empty key in {item!r}")
+        fields[key] = value
+    return fields
+
+
+@access_app.command("request")
+def repo_access_request(
+    repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
+    repo_type: str = typer.Option("model", "--repo-type", help=_GATED_REPO_TYPE_HELP),
+    field: list[str] | None = typer.Option(
+        None, "--field", help="Extra gate form field as key=value (repeatable)."
+    ),
+    accept_terms: bool = typer.Option(
+        True,
+        "--accept-terms/--no-accept-terms",
+        help="Confirm acceptance of the repository license terms.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Request access to a gated repository."""
+    parsed_fields = _parse_key_value_fields(field)
+    try:
+        with _api() as api:
+            res = api.request_access(
+                repo_id,
+                repo_type=repo_type,
+                accepted_terms=accept_terms,
+                fields=parsed_fields,
+            )
+        if json_output:
+            _emit_json(res)
+            return
+        status = (res.get("gatedAccess") or {}).get("status") or "submitted"
+        typer.echo(f"Access request for {repo_id}: {status}.")
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@access_app.command("withdraw")
+def repo_access_withdraw(
+    repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
+    repo_type: str = typer.Option("model", "--repo-type", help=_GATED_REPO_TYPE_HELP),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Withdraw your pending access request for a gated repository."""
+    try:
+        with _api() as api:
+            res = api.withdraw_access_request(repo_id, repo_type=repo_type)
+        if json_output:
+            _emit_json(res)
+            return
+        typer.echo(f"Withdrew access request for {repo_id}.")
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@access_app.command("mine")
+def repo_access_mine(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List your own gated repository access requests."""
+    try:
+        with _api() as api:
+            items = api.my_access_requests()
+        if json_output:
+            _emit_json(items)
+            return
+        for item in items:
+            repo_id = item.get("repo_id") or ""
+            repo_type = item.get("repo_type") or "model"
+            status = item.get("status") or ""
+            reason = item.get("rejectionReason") or ""
+            row = f"{repo_type}\t{repo_id}\t{status}"
+            if reason:
+                row += f"\treason={reason}"
+            typer.echo(row)
     except DualStateHubError as exc:
+        _handle_error(exc)
+
+
+@access_app.command("list")
+def repo_access_list(
+    repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
+    status: str = typer.Option(
+        "pending", "--status", help="Request status: pending, accepted, or rejected."
+    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_GATED_REPO_TYPE_HELP),
+    limit: int = typer.Option(50, "--limit", help="Maximum requests to return."),
+    offset: int = typer.Option(0, "--offset", help="Pagination offset."),
+    query: str | None = typer.Option(None, "--query", "-q", help="Filter by user, name, or email."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List gated access requests for a repository (requires governance role)."""
+    if status not in ("pending", "accepted", "rejected"):
+        raise typer.BadParameter("--status must be 'pending', 'accepted', or 'rejected'.")
+    try:
+        with _api() as api:
+            items = api.list_access_requests(
+                repo_id,
+                status=status,
+                repo_type=repo_type,
+                limit=limit,
+                offset=offset,
+                q=query,
+            )
+        if json_output:
+            _emit_json([item.model_dump() for item in items])
+            return
+        for item in items:
+            parts = [item.user.user, item.status, item.timestamp or ""]
+            if item.user.email:
+                parts.append(item.user.email)
+            if item.rejectionReason:
+                parts.append(f"reason={item.rejectionReason}")
+            typer.echo("\t".join(parts))
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@access_app.command("accept")
+def repo_access_accept(
+    repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
+    user: str = typer.Argument(..., help="Username of the requester."),
+    repo_type: str = typer.Option("model", "--repo-type", help=_GATED_REPO_TYPE_HELP),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Accept a user's gated access request."""
+    try:
+        with _api() as api:
+            res = api.accept_access_request(repo_id, user, repo_type=repo_type)
+        if json_output:
+            _emit_json(res)
+            return
+        typer.echo(f"Accepted access for {user} on {repo_id}.")
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@access_app.command("reject")
+def repo_access_reject(
+    repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
+    user: str = typer.Argument(..., help="Username of the requester."),
+    reason: str | None = typer.Option(
+        None, "--reason", help="Optional rejection reason (up to 200 characters)."
+    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_GATED_REPO_TYPE_HELP),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Reject a user's gated access request."""
+    try:
+        with _api() as api:
+            res = api.reject_access_request(
+                repo_id,
+                user,
+                repo_type=repo_type,
+                rejection_reason=reason,
+            )
+        if json_output:
+            _emit_json(res)
+            return
+        typer.echo(f"Rejected access for {user} on {repo_id}.")
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@access_app.command("cancel")
+def repo_access_cancel(
+    repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
+    user: str = typer.Argument(..., help="Username of the requester."),
+    repo_type: str = typer.Option("model", "--repo-type", help=_GATED_REPO_TYPE_HELP),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Reset a user's access request back to pending."""
+    try:
+        with _api() as api:
+            res = api.cancel_access_request(repo_id, user, repo_type=repo_type)
+        if json_output:
+            _emit_json(res)
+            return
+        typer.echo(f"Reset access request for {user} on {repo_id} to pending.")
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@access_app.command("grant")
+def repo_access_grant(
+    repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
+    user: str = typer.Argument(..., help="Username to grant access to."),
+    repo_type: str = typer.Option("model", "--repo-type", help=_GATED_REPO_TYPE_HELP),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Directly grant a user access to a gated repository."""
+    try:
+        with _api() as api:
+            res = api.grant_access(repo_id, user, repo_type=repo_type)
+        if json_output:
+            _emit_json(res)
+            return
+        typer.echo(f"Granted access to {user} on {repo_id}.")
+    except (DualStateHubError, ValueError) as exc:
+        _handle_error(exc)
+
+
+@repo_app.command("report")
+def repo_report(
+    repo_id: str = typer.Argument(..., help="Repository ID (namespace/name)."),
+    category: str = typer.Option(
+        ...,
+        "--category",
+        help=f"Report category: {', '.join(REPORT_CATEGORIES)}.",
+    ),
+    description: str = typer.Option(
+        ...,
+        "--description",
+        help="Detailed explanation of the issue (at least 10 characters).",
+    ),
+    repo_type: str = typer.Option("model", "--repo-type", help=_REPO_TYPE_HELP),
+    evidence: list[str] | None = typer.Option(
+        None, "--evidence", help="Supporting evidence URL (repeatable)."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Report a repository for policy, safety, or compliance review."""
+    if category not in REPORT_CATEGORIES:
+        raise typer.BadParameter(f"--category must be one of: {', '.join(REPORT_CATEGORIES)}.")
+    try:
+        with _api() as api:
+            res = api.report_repo(
+                repo_id,
+                category=category,
+                description=description,
+                repo_type=repo_type,
+                evidence_urls=evidence,
+            )
+        if json_output:
+            _emit_json(res)
+            return
+        report_id = res.get("reportId")
+        status = res.get("status") or "open"
+        typer.echo(f"Reported {repo_id} (report_id={report_id}, status={status}).")
+    except (DualStateHubError, ValueError) as exc:
         _handle_error(exc)
 
 
@@ -633,20 +938,25 @@ def _run_search(
     semantic: bool,
     json_output: bool,
     repo_type: str,
+    gated: bool | None = None,
 ) -> None:
     """Shared body for ds_hub search models, datasets, and containers."""
     if semantic and not query:
         raise typer.BadParameter("--semantic needs a search query.")
     if semantic and filter_tags:
         raise typer.BadParameter("--filter cannot be combined with --semantic.")
+    if semantic and gated is not None:
+        raise typer.BadParameter("--gated/--no-gated cannot be combined with --semantic.")
     try:
         with _api() as api:
             if semantic:
                 items: Any = api.semantic_search(query or "", repo_type=repo_type, limit=limit)
             elif repo_type == "model":
-                items = api.list_models(search=query, filter=filter_tags, limit=limit)
+                items = api.list_models(search=query, filter=filter_tags, gated=gated, limit=limit)
             elif repo_type == "dataset":
-                items = api.list_datasets(search=query, filter=filter_tags, limit=limit)
+                items = api.list_datasets(
+                    search=query, filter=filter_tags, gated=gated, limit=limit
+                )
             else:
                 items = api.list_containers(search=query, filter=filter_tags, limit=limit)
         if json_output:
@@ -665,6 +975,9 @@ def _run_search(
 def search_models(
     query: str | None = typer.Argument(None, help="Search query."),
     filter_tags: list[str] | None = typer.Option(None, "--filter", help="Tag filter (tag:value)."),
+    gated: bool | None = typer.Option(
+        None, "--gated/--no-gated", help="Filter by gated repository status."
+    ),
     limit: int = typer.Option(20, "--limit", help="Maximum results."),
     semantic: bool = typer.Option(
         False,
@@ -681,6 +994,7 @@ def search_models(
         semantic=semantic,
         json_output=json_output,
         repo_type="model",
+        gated=gated,
     )
 
 
@@ -688,6 +1002,9 @@ def search_models(
 def search_datasets(
     query: str | None = typer.Argument(None, help="Search query."),
     filter_tags: list[str] | None = typer.Option(None, "--filter", help="Tag filter (tag:value)."),
+    gated: bool | None = typer.Option(
+        None, "--gated/--no-gated", help="Filter by gated repository status."
+    ),
     limit: int = typer.Option(20, "--limit", help="Maximum results."),
     semantic: bool = typer.Option(
         False,
@@ -704,6 +1021,7 @@ def search_datasets(
         semantic=semantic,
         json_output=json_output,
         repo_type="dataset",
+        gated=gated,
     )
 
 

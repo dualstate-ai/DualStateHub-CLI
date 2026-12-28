@@ -17,6 +17,7 @@ from dualstate_hub.errors import (
     AnonymousDownloadError,
     AuthError,
     ConflictError,
+    DisabledRepoError,
     EntryNotFoundError,
     GatedRepoError,
     OfflineError,
@@ -25,6 +26,7 @@ from dualstate_hub.errors import (
     RepositoryNotFoundError,
     UnsupportedFeatureError,
     ValidationError,
+    extract_error_message,
 )
 
 
@@ -182,3 +184,157 @@ def test_offline_mode_blocks_network(tmp_path: Path) -> None:
         api.whoami()
     with pytest.raises(OfflineError):
         api.ds_hub_download("ns/model", "config.json")
+
+
+def test_gated_and_disabled_error_header_mapping() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/models/ns/gated-401":
+            return httpx.Response(
+                401,
+                headers={
+                    "X-Error-Code": "GatedRepo",
+                    "X-Error-Message": (
+                        "Access to model ns/gated-401 is restricted. "
+                        "Visit https://hub.dualstate.eu/ns/gated-401 to ask for access."
+                    ),
+                },
+                json={"error": "Restricted"},
+            )
+        if path == "/api/models/ns/gated-403-pending":
+            return httpx.Response(
+                403,
+                headers={
+                    "X-Error-Code": "GatedRepo",
+                    "X-Error-Message": (
+                        "Your access request to model ns/gated-403-pending is pending review."
+                    ),
+                },
+                json={"error": "Pending review"},
+            )
+        if path == "/api/models/ns/gated-403-rejected":
+            return httpx.Response(
+                403,
+                headers={
+                    "X-Error-Code": "GatedRepo",
+                    "X-Error-Message": (
+                        "Your access request to model ns/gated-403-rejected was rejected."
+                    ),
+                },
+                json={"detail": "Rejected"},
+            )
+        if path == "/api/models/ns/disabled-dict":
+            safe = {
+                "disabled": True,
+                "disabledCategory": "copyright",
+                "disabledReason": "Removed following a verified copyright notice.",
+                "disabledAt": "2026-12-28T12:00:00Z",
+            }
+            return httpx.Response(
+                403,
+                headers={
+                    "X-Error-Code": "DisabledRepo",
+                    "X-Error-Message": "Access to this resource is disabled.",
+                },
+                json={**safe, "detail": safe},
+            )
+        if path == "/api/models/ns/disabled-head":
+            return httpx.Response(
+                403,
+                headers={
+                    "X-Error-Code": "DisabledRepo",
+                    "X-Error-Message": "Access to this resource is disabled.",
+                },
+            )
+        if path == "/api/models/ns/disabled-msg-only":
+            return httpx.Response(
+                403,
+                headers={"X-Error-Message": "Access to this resource is disabled."},
+                json={"detail": {"disabled": True}},
+            )
+        return httpx.Response(404)
+
+    api = DualStateApi(token="dshub_test", transport=httpx.MockTransport(handler))
+
+    with pytest.raises(GatedRepoError) as exc_401:
+        api.repo_info("ns/gated-401")
+    assert exc_401.value.status_code == 401
+    assert "https://hub.dualstate.eu/ns/gated-401" in str(exc_401.value)
+
+    with pytest.raises(GatedRepoError) as exc_pending:
+        api.repo_info("ns/gated-403-pending")
+    assert exc_pending.value.status_code == 403
+    assert "pending review" in str(exc_pending.value)
+
+    with pytest.raises(GatedRepoError) as exc_rejected:
+        api.repo_info("ns/gated-403-rejected")
+    assert exc_rejected.value.status_code == 403
+    assert "was rejected" in str(exc_rejected.value)
+
+    with pytest.raises(DisabledRepoError) as exc_disabled:
+        api.repo_info("ns/disabled-dict")
+    assert exc_disabled.value.status_code == 403
+    assert str(exc_disabled.value) == "Removed following a verified copyright notice."
+    assert "{" not in str(exc_disabled.value)
+
+    with pytest.raises(DisabledRepoError) as exc_head:
+        api.repo_info("ns/disabled-head")
+    assert str(exc_head.value) == "Access to this resource is disabled."
+
+    with pytest.raises(DisabledRepoError) as exc_msg_only:
+        api.repo_info("ns/disabled-msg-only")
+    assert str(exc_msg_only.value) == "Access to this resource is disabled."
+
+    # Direct extract_error_message unit checks
+    resp_dict_msg = httpx.Response(
+        403,
+        json={"detail": {"message": "Policy block"}},
+    )
+    assert extract_error_message(resp_dict_msg) == "Policy block"
+
+
+def test_cli_handle_error_hints_for_gated_and_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typer.testing import CliRunner
+
+    from dualstate_hub.cli import app
+
+    runner = CliRunner()
+
+    class _FailingApi:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        def __enter__(self) -> _FailingApi:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def repo_info(self, repo_id: str, **kwargs: object) -> object:
+            raise self._exc
+
+    monkeypatch.setattr(
+        "dualstate_hub.cli._api",
+        lambda **kw: _FailingApi(
+            GatedRepoError(
+                "Access to model ns/m is restricted. Visit https://hub.dualstate.eu/ns/m.",
+                status_code=403,
+            )
+        ),
+    )
+    res_gated = runner.invoke(app, ["repo", "info", "ns/m"])
+    assert res_gated.exit_code == 1
+    assert "ds_hub repo access request" in res_gated.output
+    assert "https://hub.dualstate.eu/ns/m" in res_gated.output
+
+    monkeypatch.setattr(
+        "dualstate_hub.cli._api",
+        lambda **kw: _FailingApi(
+            DisabledRepoError("Access to this resource is disabled.", status_code=403)
+        ),
+    )
+    res_disabled = runner.invoke(app, ["repo", "info", "ns/m"])
+    assert res_disabled.exit_code == 1
+    assert "security@dualstate.ai" in res_disabled.output
