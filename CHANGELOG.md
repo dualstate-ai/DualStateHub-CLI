@@ -2,6 +2,14 @@
 
 All notable changes to `dualstate-hub` are documented in this file.
 
+## 0.5.1
+
+### Fixes
+
+- Classified `.md` and `.markdown` checkpoint files as `log` instead of
+  `checkpoint`, so README and notes files inside a checkpoint folder are no
+  longer counted under `file_counts["checkpoint"]`.
+
 ## 0.5.0
 
 ### Fixes

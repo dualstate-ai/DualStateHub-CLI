@@ -77,6 +77,8 @@ DEFAULT_KIND_BY_SUFFIX = {
     ".log": "log",
     ".txt": "log",
     ".jsonl": "log",
+    ".md": "log",
+    ".markdown": "log",
     ".csv": "metric",
     ".png": "diagram",
     ".jpg": "diagram",
