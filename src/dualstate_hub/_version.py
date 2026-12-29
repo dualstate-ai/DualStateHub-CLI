@@ -7,4 +7,4 @@ from importlib.metadata import PackageNotFoundError, version
 try:
     __version__ = version("dualstate-hub")
 except PackageNotFoundError:
-    __version__ = "0.5.0"
+    __version__ = "0.5.1"

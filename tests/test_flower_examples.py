@@ -101,7 +101,7 @@ def test_flower_apps_do_not_depend_on_huggingface_hub() -> None:
         pyproject = (package_dir.parent / "pyproject.toml").read_text(encoding="utf-8")
         assert "huggingface_hub" not in pyproject
         assert "hf_transfer" not in pyproject
-        assert "dualstate-hub>=0.5.0" in pyproject
+        assert "dualstate-hub>=0.5.1" in pyproject
 
 
 def test_flower_apps_force_offline_transformers_and_local_file_loading() -> None:

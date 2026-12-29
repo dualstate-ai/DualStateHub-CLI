@@ -194,6 +194,9 @@ def test_manifest_helpers_and_validation(tmp_path: Path) -> None:
     assert infer_kind("round-0001/metrics.csv") == "metric"
     assert infer_kind("round-0001/loss.png") == "diagram"
     assert infer_kind("round-0001/notes.bin", "log") == "checkpoint"
+    assert infer_kind("round-0001/README.md") == "log"
+    assert infer_kind("round-0001/notes.markdown") == "log"
+    assert infer_kind("round-0001/NOTES.MD") == "log"
     assert validate_label("round-0003") == "round-0003"
     for bad in ("main", "Round-1", "-bad", "has space", "a" * 65):
         with pytest.raises(CheckpointManifestError):
